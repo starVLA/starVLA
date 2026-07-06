@@ -72,6 +72,22 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 logger = get_logger(__name__)
 
 
+def _has_deepspeed_moe_params(param_groups) -> bool:
+    for group in param_groups:
+        for param in group.get("params", []):
+            if getattr(param, "allreduce", True) is False and hasattr(param, "group_name"):
+                return True
+    return False
+
+
+def _split_deepspeed_moe_param_groups(param_groups):
+    if not _has_deepspeed_moe_params(param_groups):
+        return param_groups
+    from deepspeed.moe.utils import split_params_into_different_moe_groups_for_optimizer
+
+    return split_params_into_different_moe_groups_for_optimizer(param_groups)
+
+
 def load_fast_tokenizer():
     return AutoProcessor.from_pretrained("physical-intelligence/fast", trust_remote_code=True)
 
@@ -102,6 +118,7 @@ def prepare_data(cfg, accelerator, output_dir) -> DataLoader:
 def setup_optimizer_and_scheduler(model, cfg) -> Tuple[torch.optim.Optimizer, torch.optim.lr_scheduler._LRScheduler]:
     """Set optimizer and scheduler."""
     param_groups = build_param_lr_groups(model=model, cfg=cfg)
+    param_groups = _split_deepspeed_moe_param_groups(param_groups)
     optimizer = torch.optim.AdamW(
         param_groups,
         lr=cfg.trainer.learning_rate.base,
@@ -282,11 +299,12 @@ class VLATrainer(TrainerUtils):
 
     def _save_checkpoint(self):
         """Save current training state."""
-        if self.accelerator.is_main_process:
-            save_format = getattr(self.config.trainer, "save_format", "pt")
-            checkpoint_path = os.path.join(self.checkpoint_dir, f"steps_{self.completed_steps}")
+        save_format = getattr(self.config.trainer, "save_format", "pt")
+        checkpoint_path = os.path.join(self.checkpoint_dir, f"steps_{self.completed_steps}")
 
-            state_dict = _get_state_dict(self.accelerator, self.model)
+        state_dict = _get_state_dict(self.accelerator, self.model)
+        state_dict = self._materialize_qwen_moe_ep_state_dict(state_dict)
+        if self.accelerator.is_main_process:
             if save_format == "safetensors":
                 from safetensors.torch import save_file
 
@@ -294,7 +312,7 @@ class VLATrainer(TrainerUtils):
             elif save_format == "pt":
                 torch.save(state_dict, checkpoint_path + "_pytorch_model.pt")
             else:
-                raise ValueError(f"Unsupported save_format `{save_format}`. Expected `pt` or `safetensors`.")
+                raise ValueError(f"Unsupported save_format {save_format!r}. Expected pt or safetensors.")
 
             summary_data = {"steps": self.completed_steps}
             with open(os.path.join(self.config.output_dir, "summary.jsonl"), "a") as f:
@@ -451,13 +469,80 @@ class VLATrainer(TrainerUtils):
             "action_dit_loss": action_loss.item(),
         }
 
+
+    def _materialize_qwen_moe_ep_state_dict(self, state_dict):
+        raw_model = self.accelerator.unwrap_model(self.model)
+        qwen_interface = getattr(raw_model, "qwen_vl_interface", None)
+        qwen_model = getattr(qwen_interface, "model", None)
+        language_model = getattr(getattr(qwen_model, "model", None), "language_model", None)
+        layers = getattr(language_model, "layers", None)
+        if layers is None or not dist.is_initialized():
+            return state_dict
+
+        ep_layers = []
+        for layer_idx, layer in enumerate(layers):
+            mlp = getattr(layer, "mlp", None)
+            moe = getattr(mlp, "moe", None)
+            ds_moe = getattr(moe, "deepspeed_moe", None)
+            if ds_moe is not None and getattr(ds_moe, "ep_group", None) is not None:
+                ep_layers.append((layer_idx, mlp, ds_moe))
+        if not ep_layers:
+            return state_dict
+
+        rank = dist.get_rank()
+        materialized = state_dict
+        if self.accelerator.is_main_process:
+            materialized = {
+                key: value
+                for key, value in state_dict.items()
+                if ".mlp.moe.deepspeed_moe." not in key
+            }
+
+        for layer_idx, mlp, ds_moe in ep_layers:
+            ep_group = ds_moe.ep_group
+            group_rank = dist.get_rank(group=ep_group)
+            group_dst = dist.get_global_rank(ep_group, 0)
+            if group_dst != 0:
+                continue
+
+            local_experts = ds_moe.experts.deepspeed_experts
+            group_size = dist.get_world_size(group=ep_group)
+            prefix = f"qwen_vl_interface.model.model.language_model.layers.{layer_idx}.mlp."
+
+            local_gate_up = torch.stack(
+                [expert.gate_up_proj.weight.detach().transpose(0, 1).contiguous() for expert in local_experts],
+                dim=0,
+            )
+            gate_up_parts = [torch.empty_like(local_gate_up) for _ in range(group_size)] if group_rank == 0 else None
+            dist.gather(local_gate_up, gather_list=gate_up_parts, dst=group_dst, group=ep_group)
+            if self.accelerator.is_main_process:
+                materialized[prefix + "experts.gate_up_proj"] = torch.cat(gate_up_parts, dim=0).cpu()
+            del local_gate_up, gate_up_parts
+
+            local_down = torch.stack(
+                [expert.down_proj.weight.detach().transpose(0, 1).contiguous() for expert in local_experts],
+                dim=0,
+            )
+            down_parts = [torch.empty_like(local_down) for _ in range(group_size)] if group_rank == 0 else None
+            dist.gather(local_down, gather_list=down_parts, dst=group_dst, group=ep_group)
+            if self.accelerator.is_main_process:
+                materialized[prefix + "experts.down_proj"] = torch.cat(down_parts, dim=0).cpu()
+                materialized[prefix + "gate.weight"] = ds_moe.gate.wg.weight.detach().cpu().clone()
+            del local_down, down_parts
+
+        if self.accelerator.is_main_process:
+            logger.info("Materialized full Qwen3-VL-MoE expert weights from DeepSpeed EP shards")
+        return materialized
+
     def _finalize_training(self):
         """Training end processing."""
+        save_format = getattr(self.config.trainer, "save_format", "pt")
+        final_checkpoint = os.path.join(self.config.output_dir, "final_model")
+
+        state_dict = _get_state_dict(self.accelerator, self.model)
+        state_dict = self._materialize_qwen_moe_ep_state_dict(state_dict)
         if self.accelerator.is_main_process:
-            save_format = getattr(self.config.trainer, "save_format", "pt")
-            final_checkpoint = os.path.join(self.config.output_dir, "final_model")
             os.makedirs(final_checkpoint, exist_ok=True)
-            state_dict = _get_state_dict(self.accelerator, self.model)
             if save_format == "safetensors":
                 from safetensors.torch import save_file
 
@@ -465,7 +550,7 @@ class VLATrainer(TrainerUtils):
             elif save_format == "pt":
                 torch.save(state_dict, os.path.join(final_checkpoint, "pytorch_model.pt"))
             else:
-                raise ValueError(f"Unsupported save_format `{save_format}`. Expected `pt` or `safetensors`.")
+                raise ValueError(f"Unsupported save_format {save_format!r}. Expected pt or safetensors.")
             logger.info(f"Training complete. Final model saved at {final_checkpoint}")
 
         if self.accelerator.is_main_process and getattr(self, "_wandb_enabled", False):

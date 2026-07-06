@@ -1,0 +1,27 @@
+{
+    "fp16": {
+        "enabled": false
+    },
+    "bf16": {
+        "enabled": true
+    },
+    "train_micro_batch_size_per_gpu": "auto",
+    "train_batch_size": "auto",
+    "gradient_accumulation_steps": 1,
+    "zero_optimization": {
+        "stage": 2,
+        "allgather_partitions": true,
+        "allgather_bucket_size": 50000000,
+        "reduce_scatter": true,
+        "reduce_bucket_size": 50000000,
+        "overlap_comm": false,
+        "contiguous_gradients": false,
+        "round_robin_gradients": true,
+        "offload_optimizer": {
+            "device": "cpu",
+            "pin_memory": true
+        }
+    },
+    "gradient_clipping": 1.0,
+    "steps_per_print": 10
+}

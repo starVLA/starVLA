@@ -142,7 +142,7 @@ class Qwenvl_OFT(baseframework):
         self.chunk_len = self.action_horizon
         # self.hidden_dim = config.framework.action_model.action_hidden_dim
 
-        self.action_token = "🔍"  # TODO also can add spacail token to Qwen, but too complex
+        self.action_token = "🔍"
         self.action_token_id = self.qwen_vl_interface.processor.tokenizer("🔍", add_special_tokens=False)["input_ids"][0]
 
     def forward(
@@ -194,14 +194,18 @@ class Qwenvl_OFT(baseframework):
         # Step 1: QWenVL input format
         qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(images=batch_images, instructions=instructions)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            qwenvl_outputs = self.qwen_vl_interface(
+            # VLA only needs the final hidden state for action-token regression.
+            # Calling the causal-LM wrapper computes unused vocab logits; asking for
+            # all hidden states retains every layer. Use the base VLM directly.
+            qwenvl_outputs = self.qwen_vl_interface.model.model(
                 **qwen_inputs,
                 output_attentions=False,
-                output_hidden_states=True,
+                output_hidden_states=False,
                 return_dict=True,
+                use_cache=False,
             )
             # last_hidden_state: [B, seq_len, H]
-            last_hidden = qwenvl_outputs.hidden_states[-1]  # [B, L, H]
+            last_hidden = qwenvl_outputs.last_hidden_state  # [B, L, H]
 
         # Step 4: Action Expert Forward and Loss
         with torch.autocast("cuda", dtype=torch.float32):
@@ -271,14 +275,18 @@ class Qwenvl_OFT(baseframework):
         # Step 1: QWenVL input format
         qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(images=batch_images, instructions=instructions)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            qwenvl_outputs = self.qwen_vl_interface(
+            # VLA only needs the final hidden state for action-token regression.
+            # Calling the causal-LM wrapper computes unused vocab logits; asking for
+            # all hidden states retains every layer. Use the base VLM directly.
+            qwenvl_outputs = self.qwen_vl_interface.model.model(
                 **qwen_inputs,
                 output_attentions=False,
-                output_hidden_states=True,
+                output_hidden_states=False,
                 return_dict=True,
+                use_cache=False,
             )
             # last_hidden_state: [B, seq_len, H]
-            last_hidden = qwenvl_outputs.hidden_states[-1]  # [B, L, H]
+            last_hidden = qwenvl_outputs.last_hidden_state  # [B, L, H]
 
         # Step 4: Action Expert Forward and Loss
         with torch.autocast("cuda", dtype=torch.float32):
