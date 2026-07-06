@@ -244,7 +244,15 @@ class _QWen3_VL_Interface(nn.Module):
             ignore_mismatched_sizes=True,  # allow tokenizer or embedding resize compatibility
         )
         moe_ep_size = int(qwenvl_config.get("moe_ep_size", 1) or 1)
-        _enable_qwen3_vl_moe_deepspeed_ep(model, _base_cfg, moe_ep_size)
+        if moe_ep_size > 1:
+            if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
+                _enable_qwen3_vl_moe_deepspeed_ep(model, _base_cfg, moe_ep_size)
+            else:
+                print(
+                    f"[QWen3] moe_ep_size={moe_ep_size} requested but distributed is not initialized; "
+                    "using materialized HF MoE weights for single-process inference.",
+                    flush=True,
+                )
         processor = AutoProcessor.from_pretrained(model_id)
         processor.tokenizer.padding_side = "left"
 
