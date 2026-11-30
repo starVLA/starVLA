@@ -1,12 +1,14 @@
 # 🚀 RoboTwin 2.0 Evaluation
 
-This document provides instructions for reproducing our **experimental results** with [RoboTwin2.0](https://github.com/RoboTwin-Platform/RoboTwin).  
-The evaluation process consists of two main parts:  
+This document provides instructions for evaluating StarVLA checkpoints on [RoboTwin 2.0](https://github.com/RoboTwin-Platform/RoboTwin) (`demo_clean` and `demo_randomized`).
+By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.0`), which installs the pinned RoboTwin simulator environment and verified seed cache in one command (no manual RoboTwin checkout or `eval_policy.py` patch required) and runs StarVLA checkpoints under the exact same observation preprocessing and `abs` action contract as the WebSocket path. Default commands run at `K1/G1` (`--concurrency 1 --replicas 1`, autotune off), with optional autotune or multi-worker/multi-GPU scaling when you want higher throughput.
 
-1. Setting up the `robotwin` environment and dependencies.  
-2. Running the evaluation by launching services in both `starVLA` and `robotwin` environments.  
+The evaluation process consists of two steps:
 
-We have verified that this workflow runs successfully on **NVIDIA 4090** GPUs.  
+1. Install `roboscope-kit` and build the RoboTwin runtime into `./robotwin` once (`roboscope build robotwin ./robotwin`).
+2. Run evaluation with a single command (`roboscope eval robotwin ...` or `bash examples/simBenchmarks/Robotwin/eval_files/start_eval_roboscope.sh ...`).
+
+We have verified that this workflow runs successfully on **NVIDIA RTX 4090** GPUs.
 
 # Results
 
@@ -222,33 +224,127 @@ The model is trained using the official **RobotWin 2.0 dataset**.
 
 ## 📦 1. Environment Setup
 
+`roboscope-kit` requires **Python 3.11+** (Linux x86_64 with `conda` or `micromamba`). From the StarVLA repository root, if your `starVLA` environment already uses Python 3.11+, install `roboscope-kit` directly into it and build the RoboTwin runtime into `./robotwin`:
+
+```bash
+pip install roboscope-kit
+roboscope build robotwin ./robotwin
+```
+
+If your `starVLA` environment uses Python 3.10, install `roboscope-kit` in a lightweight Python 3.12 environment (the `roboscope` CLI will launch the Policy with your `starVLA` Python; make sure `msgpack` is installed in your `starVLA` environment via `pip install msgpack` if not already present):
+
+```bash
+conda create -n roboscope python=3.12 -y
+conda activate roboscope
+pip install roboscope-kit
+roboscope build robotwin ./robotwin
+```
+
+`roboscope build robotwin ./robotwin` creates a local `./robotwin` directory (with the pinned RoboTwin 2.0 simulator environment, assets, verified seed cache, and `benchmark-manifest.json`) and registers it for `roboscope eval` — no manual RoboTwin clone or `script/eval_policy.py` patch is needed. To share one ~45 GB runtime across checkouts, omit `./robotwin` (`roboscope build robotwin`, which installs into `~/.roboscope/benchmarks/robotwin`) or pass any custom path. If a download or build step is interrupted, re-run the same `roboscope build robotwin ./robotwin` command to continue from completed steps.
+
+> **Protocol notes:**
+> - **Fixed verified seeds (`robotwin2-native-step-lim-v3`, `roboscope-kit>=0.12.0`):** Both `demo_clean` (candidate seeds from `1000000+`) and `demo_randomized` (candidate seeds from `100000+`, matching upstream `eval_policy.py --seed 0`) have **0 / 5,000** overlap with the official RoboTwin 2.0 training demonstrations and use deterministic per-seed instruction sampling.
+> - **Action mode:** `roboscope_robotwin_policy.py` implements `abs` joint-action evaluation (matching StarVLA's RoboTwin training configs).
+
+## 🚀 2. Evaluation Workflow
+
+Run the evaluation **from the StarVLA repository root**.
+
+### Default: Single-command evaluation with RoboScope Kit
+
+Evaluate all 50 tasks on `demo_clean` (or replace `demo_clean` with `demo_randomized`) at the default `K1/G1` setting (autotune off):
+
+```bash
+roboscope eval robotwin demo_clean \
+  --runtime ./robotwin \
+  --concurrency 1 --replicas 1 \
+  --checkpoint /path/to/checkpoint.pt \
+  --policy examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py
+```
+
+Evaluate selected tasks or fewer episodes per task (e.g., 2 tasks × 10 episodes = 20 episodes below, or omit `--tasks` with `--episodes 10` for 50 × 10 = 500 episodes, or pass `--quick-test`):
+
+```bash
+roboscope eval robotwin demo_clean \
+  --runtime ./robotwin \
+  --concurrency 1 --replicas 1 \
+  --tasks adjust_bottle,open_laptop \
+  --episodes 10 \
+  --checkpoint /path/to/checkpoint.pt \
+  --policy examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py
+```
+
+If `roboscope` runs in a separate environment from `starVLA`, specify the `starVLA` Python interpreter inside `--policy`:
+
+```bash
+roboscope eval robotwin demo_clean \
+  --runtime ./robotwin \
+  --concurrency 1 --replicas 1 \
+  --checkpoint /path/to/checkpoint.pt \
+  --policy "/path/to/starVLA/bin/python examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py"
+```
+
+**Multi-GPU and parallel throughput:** Fixed `K1/G1` uses one GPU and runs one episode at a time (~20.5 hours for all 5,000 `demo_clean` episodes on a single RTX 4090). On a single high-VRAM GPU, pass `--concurrency 8 --replicas 1` (or omit `--concurrency`/`--replicas` to enable autotune, optionally adding `--cuda-mps`). On an `N`-GPU machine (e.g., 8 GPUs via `CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7`), scale both workers and policy replicas (e.g., `--concurrency 8 --replicas 8` or higher `--concurrency`), or batch tasks with `--tasks` if you want incremental checkpoints:
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 roboscope eval robotwin demo_clean \
+  --runtime ./robotwin \
+  --concurrency 8 --replicas 8 \
+  --checkpoint /path/to/checkpoint.pt \
+  --policy "/path/to/starVLA/bin/python examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py"
+```
+
+Results, per-episode outcomes, and logs are written under `./roboscope-runs/robotwin-<suite>-<timestamp>/` (or `--output-dir`).
+
+### Wrapper entrypoint: `start_eval_roboscope.sh`
+
+`start_eval_roboscope.sh` is a thin wrapper around `roboscope eval robotwin` that defaults to `K1/G1` (autotune off), auto-detects `./robotwin` (falling back to `~/.roboscope`), forwards all extra arguments directly to `roboscope eval`, and leaves `start_eval.sh` untouched (omit `STARVLA_PYTHON` if `roboscope-kit` is installed inside the same Python 3.11+ `starVLA` environment):
+
+```bash
+# Selected tasks with 10 episodes each (default K1/G1)
+STARVLA_PYTHON=/path/to/starVLA/bin/python \
+bash examples/simBenchmarks/Robotwin/eval_files/start_eval_roboscope.sh \
+    -m demo_clean \
+    -c /path/to/checkpoint.pt \
+    --tasks adjust_bottle,open_laptop,lift_pot \
+    --episodes 10
+
+# All 50 tasks on demo_randomized with parallel workers on a single GPU
+STARVLA_PYTHON=/path/to/starVLA/bin/python \
+bash examples/simBenchmarks/Robotwin/eval_files/start_eval_roboscope.sh \
+    -m demo_randomized \
+    -c /path/to/checkpoint.pt \
+    --concurrency 8 --replicas 1
+```
+
+Environment variables: `STARVLA_PYTHON` (when `roboscope` runs in a separate Python 3.12 env), `UNNORM_KEY`, `ROBOTWIN_USE_BF16=0`, `RUNTIME`, `AUTOTUNE=1`. Any `roboscope eval` flag (`--tasks`, `--episodes`, `--concurrency`, `--replicas`, `--cuda-mps`, `--quick-test`, `--runtime`, `--output-dir`, etc.) can be passed directly.
+
+<details>
+<summary><b>WebSocket evaluation (original workflow &amp; manual RoboTwin checkout)</b></summary>
+
+The original WebSocket launcher (`start_eval.sh`, `run_policy_server.sh`, `eval.sh`, `deploy_policy.yml`, `model2robotwin_interface.py`) remains completely untouched if you prefer your own local RoboTwin checkout.
+
+#### 1. Environment Setup
+
 Please first follow the [official RoboTwin installation guide](https://robotwin-platform.github.io/doc/usage/robotwin-install.html) to create the base `robotwin` environment.
 
 Then prepare the two runtime environments once:
 
-1. Install the StarVLA dependencies in the `starvla` environment.
-
-```bash
-conda activate starvla
-pip install -r requirements.txt
-```
-
-2. Install the RoboTwin eval-side dependencies in the `robotwin` environment.
-
-```bash
-conda activate robotwin
-pip install -r examples/simBenchmarks/Robotwin/eval_files/requirements.txt
-```
-
-3. Point the launcher to your local RoboTwin checkout.
-
-```bash
-export ROBOTWIN_PATH=/path/to/RoboTwin
-```
-
-4. Because RoboTwin is a third-party repository, patch your own local RoboTwin checkout so `script/eval_policy.py` accepts `--policy_ckpt_path`.
-
-Apply the following change in your own RoboTwin repo:
+1. Install the StarVLA dependencies in the `starvla` environment:
+   ```bash
+   conda activate starvla
+   pip install -r requirements.txt
+   ```
+2. Install the RoboTwin eval-side dependencies in the `robotwin` environment:
+   ```bash
+   conda activate robotwin
+   pip install -r examples/simBenchmarks/Robotwin/eval_files/requirements.txt
+   ```
+3. Point the launcher to your local RoboTwin checkout:
+   ```bash
+   export ROBOTWIN_PATH=/path/to/RoboTwin
+   ```
+4. Patch your own local RoboTwin checkout so `script/eval_policy.py` accepts `--policy_ckpt_path`:
 
 ```diff
 diff --git a/script/eval_policy.py b/script/eval_policy.py
@@ -290,92 +386,27 @@ index eded198..9fb36e3 100644
 This patch is intentionally documented here rather than vendored into `starVLA`, because RoboTwin is maintained in a separate repository. The StarVLA launcher passes `--policy_ckpt_path` at runtime; without this patch, RoboTwin cannot forward the checkpoint path into `model2robotwin_interface.py`.
 
 Optional:
+- Set `export ROBOTWIN_AUTO_INSTALL_DEPS=1` to let `start_eval.sh` run the bootstrap `pip install` steps.
+- Set `ROBOTWIN_STARVLA_ENV` and `ROBOTWIN_ENV` if your conda env names differ.
 
-- If you need the scripts to run the bootstrap `pip install` steps for you, set `export ROBOTWIN_AUTO_INSTALL_DEPS=1`.
-- If your conda env names are different, set `ROBOTWIN_STARVLA_ENV` and `ROBOTWIN_ENV`.
+#### 2. Unified entrypoint: `start_eval.sh`
 
-## 🚀 2. Evaluation Workflow
-
-### Recommended: `start_eval.sh` (unified entrypoint)
-
-`start_eval.sh` is the main launcher. It starts the policy server, waits for readiness, runs the RoboTwin eval, streams per-episode success rates to the terminal, and cleans up all processes on exit (including Ctrl+C).
-
+```bash
+bash examples/simBenchmarks/Robotwin/eval_files/start_eval.sh -m <mode> -n <policy_name> -c <ckpt_path> [options] <tasks...>
 ```
-bash start_eval.sh -m <mode> -n <policy_name> -c <ckpt_path> [options] <tasks...>
-```
-
-#### Required flags
-
-| Flag | Description |
-|------|-------------|
-| `-m`, `--mode` | Eval mode: `demo_clean` or `demo_randomized` |
-| `-n`, `--name` | Policy name (used for log directory naming, forwarded to RoboTwin as `ckpt_setting`) |
-| `-c`, `--ckpt` | Path to the StarVLA checkpoint file |
-
-#### Tasks (positional arguments)
-
-All remaining arguments after flags are treated as tasks. You can specify:
-
-- One or more task names: `adjust_bottle open_laptop lift_pot`
-- The keyword `all` to evaluate all 50 RoboTwin 2.0 tasks
-- A task-list file (one task per line): `task_list.txt`
-
-#### Optional flags
 
 | Flag | Default | Description |
 |------|---------|-------------|
+| `-m`, `--mode` | required | Eval mode: `demo_clean` or `demo_randomized` |
+| `-n`, `--name` | required | Policy name (used for log directory naming, forwarded to RoboTwin as `ckpt_setting`) |
+| `-c`, `--ckpt` | required | Path to the StarVLA checkpoint file |
 | `-s`, `--seed` | `0` | Eval seed (also via `ROBOTWIN_SEED`) |
 | `-j`, `--jobs-per-gpu` | `1` | Concurrent jobs per visible GPU (also via `ROBOTWIN_JOBS_PER_GPU`) |
 | `-p`, `--base-port` | `5694` | First port to allocate (also via `ROBOTWIN_BASE_PORT`) |
 | `--server-timeout` | `600` | Seconds to wait for the policy server to start (also via `ROBOTWIN_SERVER_TIMEOUT`) |
 | `--install-deps` | off | Run pip install bootstrap steps once (also via `ROBOTWIN_AUTO_INSTALL_DEPS=1`) |
-| `-h`, `--help` | | Show help message |
 
-Flags take priority over environment variables when both are set.
-
-#### Examples
-
-Single task, clean mode:
-
-```bash
-bash examples/simBenchmarks/Robotwin/eval_files/start_eval.sh \
-    -m demo_clean -n test1 \
-    -c /path/to/checkpoint.pt \
-    adjust_bottle
-```
-
-Multiple tasks:
-
-```bash
-bash examples/simBenchmarks/Robotwin/eval_files/start_eval.sh \
-    -m demo_randomized -n my_run \
-    -c /path/to/checkpoint.pt \
-    adjust_bottle open_laptop lift_pot place_shoe
-```
-
-All 50 tasks with custom seed and 2 jobs per GPU:
-
-```bash
-bash examples/simBenchmarks/Robotwin/eval_files/start_eval.sh \
-    -m demo_clean -n full_eval -s 42 -j 2 \
-    -c /path/to/checkpoint.pt \
-    all
-```
-
-Tasks from a file:
-
-```bash
-bash examples/simBenchmarks/Robotwin/eval_files/start_eval.sh \
-    -m demo_clean -n my_run \
-    -c /path/to/checkpoint.pt \
-    task_list.txt
-```
-
-### Multi-GPU scheduling
-
-The launcher auto-detects visible GPUs (via `CUDA_VISIBLE_DEVICES` or `nvidia-smi`) and runs one policy-server + eval pair per GPU by default. Ports are allocated automatically starting from `--base-port`.
-
-8-GPU example:
+Positional `<tasks...>` accepts space-separated task names, `all` (all 50 tasks), or a task-list file.
 
 ```bash
 export ROBOTWIN_PATH=/path/to/RoboTwin
@@ -387,91 +418,23 @@ bash examples/simBenchmarks/Robotwin/eval_files/start_eval.sh \
     all
 ```
 
-This schedules all 50 tasks across 8 GPUs, running up to 8 tasks in parallel. When a task finishes on a GPU, the next pending task is dispatched to that slot.
+Logs are written under `<ckpt_dir>/robotwin_eval_logs/<name>_<mode>_<ckpt_stem>_<timestamp>/` (override via `ROBOTWIN_LOG_ROOT`). `start_eval.sh` reads `ROBOTWIN_PATH`, `ROBOTWIN_STARVLA_ENV`, `ROBOTWIN_ENV`, `STARVLA_PYTHON`, `ROBOTWIN_PYTHON`, `ROBOTWIN_SEED`, `ROBOTWIN_JOBS_PER_GPU`, `ROBOTWIN_BASE_PORT`, `ROBOTWIN_SERVER_TIMEOUT`, `ROBOTWIN_AUTO_INSTALL_DEPS`, and `ROBOTWIN_LOG_ROOT`.
 
-### Runtime output
+`examples/simBenchmarks/Robotwin/eval_files/deploy_policy.yml` controls `normalization_mode` (`min_max` or `q99`), `unnorm_key`, and `action_mode` (`abs`); `host` and `port` are overridden at runtime.
 
-During evaluation, per-episode success rates are streamed to stdout in real time:
-
-```
-[RESULT] adjust_bottle: Success rate: 1/1 => 100.0%, current seed: 100001
-[RESULT] adjust_bottle: Success rate: 2/2 => 100.0%, current seed: 100002
-[RESULT] adjust_bottle: Success rate: 3/3 => 100.0%, current seed: 100005
-```
-
-Full eval output (including per-step logs) is always saved to log files.
-
-### Process cleanup
-
-Pressing Ctrl+C (or sending SIGINT/SIGTERM) triggers a recursive cleanup that kills the entire process tree — including all policy servers and RoboTwin eval subprocesses. A SIGTERM is sent first, followed by SIGKILL after 2 seconds for any remaining processes.
-
-### Logs
-
-Logs are written under the checkpoint directory by default:
-
-```
-<ckpt_dir>/robotwin_eval_logs/<name>_<mode>_<ckpt_stem>_<timestamp>/
-    <task>_<mode>_slot<N>_gpu<G>_port<P>_server.log
-    <task>_<mode>_slot<N>_gpu<G>_port<P>_eval.log
-```
-
-Override the log root with `ROBOTWIN_LOG_ROOT`.
-
-### Environment variables
-
-These environment variables are read when the corresponding flag is not set:
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ROBOTWIN_PATH` | — | Path to the local RoboTwin repository (required) |
-| `ROBOTWIN_STARVLA_ENV` | `starvla` | Conda env name for the policy server (used to auto-detect Python) |
-| `ROBOTWIN_ENV` | `robotwin` | Conda env name for RoboTwin eval (used to auto-detect Python) |
-| `STARVLA_PYTHON` | auto | Explicit path to the starvla Python binary (skips conda env lookup) |
-| `ROBOTWIN_PYTHON` | auto | Explicit path to the robotwin Python binary (skips conda env lookup) |
-| `ROBOTWIN_SEED` | `0` | Eval seed (overridden by `-s`) |
-| `ROBOTWIN_JOBS_PER_GPU` | `1` | Concurrent jobs per GPU (overridden by `-j`) |
-| `ROBOTWIN_BASE_PORT` | `5694` | First port to allocate (overridden by `-p`) |
-| `ROBOTWIN_SERVER_TIMEOUT` | `600` | Server startup timeout in seconds (overridden by `--server-timeout`) |
-| `ROBOTWIN_AUTO_INSTALL_DEPS` | `0` | Set to `1` to bootstrap pip deps (overridden by `--install-deps`) |
-| `ROBOTWIN_LOG_ROOT` | auto | Override the log output directory |
-
-The launcher does **not** use `conda activate`. Instead, it locates the Python binary directly from the conda env directory. It searches `CONDA_EXE`, `CONDA_PREFIX`, `~/miniconda3/envs/`, `~/anaconda3/envs/`, etc. If auto-detection fails, set `STARVLA_PYTHON` and `ROBOTWIN_PYTHON` explicitly.
-
-### `deploy_policy.yml` configuration
-
-`examples/simBenchmarks/Robotwin/eval_files/deploy_policy.yml` is treated as a template. The following fields are read from it at runtime:
-
-| Field | Description |
-|-------|-------------|
-| `normalization_mode` | Normalization mode: `min_max` or `q99` |
-| `unnorm_key` | Unnormalization key for the embodiment |
-| `action_mode` | Action mode (e.g. `abs`) |
-
-`host` and `port` are overridden at runtime by the launcher. If your checkpoint was trained with percentile normalization, set `normalization_mode: "q99"`.
-
-### Low-level manual mode
-
-If you prefer to manage the policy server and eval processes yourself:
-
-1. Start the policy server (in the `starvla` conda env):
+#### 3. Low-level manual mode
 
 ```bash
+# Terminal 1 (starvla env)
 bash examples/simBenchmarks/Robotwin/eval_files/run_policy_server.sh /path/to/checkpoint.pt [gpu_id] [port]
-```
 
-2. Run evaluation (in the `robotwin` conda env):
-
-```bash
+# Terminal 2 (robotwin env)
 conda activate robotwin
 cd examples/simBenchmarks/Robotwin/eval_files
-bash eval.sh <task_name> <task_config> <ckpt_setting> <seed> <gpu_id> <ckpt_path> [port] [host]
-```
-
-Example:
-
-```bash
 bash eval.sh adjust_bottle demo_clean my_eval 0 0 /path/to/checkpoint.pt 5694
 ```
+
+</details>
 
 ### RoboTwin 2.0 task list
 
