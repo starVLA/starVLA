@@ -78,7 +78,64 @@ It registers the 35-task mixture as `robodojo_v21_all_h50_q99`, with a
 
 ## Evaluation
 
-### Install RoboDojo and XPolicyLab
+By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.0`). It builds the pinned RoboDojo simulator (Isaac Sim 5.1) and its benchmark assets in one command, and serves the released checkpoints with the same observation/action contract as the XPolicyLab launcher below: three RGB views resized to 224 x 224 with OpenCV `INTER_AREA`, the raw 14D joint state normalized with the checkpoint's `arx_x5` q99 statistics, and 16 of the 50 predicted actions executed per replanning step.
+
+### Environment setup
+
+`roboscope-kit` requires **Python 3.11+**. The RoboDojo runtime needs Linux x86_64 with glibc 2.35+ (Ubuntu 22.04 or later) and an NVIDIA RTX GPU. Because StarVLA's default environment uses Python 3.10, install `roboscope-kit` in a lightweight Python 3.12 environment and build the RoboDojo runtime into `./robodojo` from the StarVLA repository root:
+
+```bash
+conda create -n roboscope python=3.12 -y
+conda activate roboscope
+pip install roboscope-kit
+roboscope build robodojo ./robodojo
+```
+
+- **Isaac Sim license:** the build asks you to accept the [NVIDIA Omniverse license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html); pass `--accept-licenses` in non-interactive shells. The asset download is about 41 GB.
+- **Split-environment execution:** `roboscope eval` automatically injects `roboscope_kit` onto `--policy`'s `PYTHONPATH`, so your Python 3.10 `starVLA` environment does **not** need `roboscope-kit` installed — only `msgpack` (already pulled in by `deepspeed` in `requirements.txt`; run `pip install msgpack` inside `starVLA` if missing).
+- **Single-environment option (Python 3.11+):** If your `starVLA` environment already uses Python 3.11+, run `pip install roboscope-kit` and `roboscope build robodojo ./robodojo` directly inside `starVLA`, and omit `/path/to/starVLA/bin/python` / `STARVLA_PYTHON` in the commands below.
+- **Runtime directory & Git cleanliness:** `roboscope build robodojo ./robodojo` writes a `*` `.gitignore` inside `./robodojo` so `git status` stays clean, and registers the path for `roboscope eval`. Omit `./robodojo` to share one runtime under `~/.roboscope/benchmarks/robodojo`, or re-run the same command to resume an interrupted build.
+
+> **Protocol notes:** Suite `arx_x5` contains the 42 base tasks and `arx_x5_randomized` the 12 `_random` variants. Every episode replays one of RoboDojo's fixed evaluation layouts (`Assets/Eval_Layout/RoboDojo/arx_x5/1/<task>_<i>.json`, each task's upstream 25 or 50 layouts); `--episodes N` evaluates the first `N` layouts of every selected task, the same layouts as RoboDojo's `EVAL_NUM=N` with seed 1. RoboDojo episodes are not reproducible run to run, so compare runs by task-level success rate and score rather than episode by episode.
+
+### Default: single-command evaluation with RoboScope Kit
+
+Download a released checkpoint (for example [`StarVLA/Qwen3vl4b-OFT-RoboDojo`](https://huggingface.co/StarVLA/Qwen3vl4b-OFT-RoboDojo)) and run from the StarVLA repository root (default `K1/G1`, autotune off):
+
+```bash
+roboscope eval robodojo arx_x5 \
+  --runtime ./robodojo \
+  --concurrency 1 --replicas 1 \
+  --checkpoint /path/to/Qwen3vl4b-OFT-RoboDojo/checkpoints/steps_100000_pytorch_model.pt \
+  --policy "/path/to/starVLA/bin/python examples/simBenchmarks/RoboDojo/eval_files/roboscope_robodojo_policy.py"
+```
+
+Common options:
+- **Specific tasks or fewer layouts:** add `--tasks insert_tubes,build_tower --episodes 10`; replace `arx_x5` with `arx_x5_randomized` for the randomized variants, or pass both suites.
+- **Quick smoke test:** replace `--concurrency 1 --replicas 1` with `--quick-test` (one episode of the suite's first task).
+- **Parallel simulators:** the policy is stateless between requests, so one replica can serve several simulator workers: `--concurrency K --replicas 1` (each worker runs its own Isaac Sim process), or omit both flags to let RoboScope Kit autotune them.
+- **Other checkpoints and config overrides:** the QwenGR00T and QwenPI_v3 checkpoints share the QwenOFT observation/action contract; pass repeatable `--config-override key=value` inside `--policy` for config overrides (for example a local `framework.qwenvl.base_vlm` path).
+
+Results, per-episode records (success and RoboDojo's partial score), and logs are written under `./roboscope-runs/robodojo-<suite>-<timestamp>/` (pass `--output-dir results/<run_name>` to store them inside the git-ignored `results/` directory).
+
+### Wrapper entrypoint: `start_eval_roboscope.sh`
+
+`start_eval_roboscope.sh` wraps `roboscope eval robodojo` at default `K1/G1`, auto-detects `./robodojo` (falling back to `~/.roboscope`), forwards extra flags, and leaves `start_eval.sh` untouched:
+
+```bash
+STARVLA_PYTHON=/path/to/starVLA/bin/python \
+bash examples/simBenchmarks/RoboDojo/eval_files/start_eval_roboscope.sh \
+    -s arx_x5 \
+    -c /path/to/Qwen3vl4b-OFT-RoboDojo/checkpoints/steps_100000_pytorch_model.pt \
+    --tasks insert_tubes,build_tower --episodes 10
+```
+
+Wrapper flags & environment variables: `-s/--suite` (`ROBODOJO_SUITE`, default `arx_x5`), `-c/--ckpt` (`CKPT`, required), `--autotune` (`AUTOTUNE=1`), `STARVLA_PYTHON`, `UNNORM_KEY` (default `arx_x5`), `EXECUTE_HORIZON` (default `16`), `CONFIG_OVERRIDE` (space-separated `KEY=VALUE` config overrides), `ROBODOJO_USE_BF16=0`, `RUNTIME`. Any `roboscope eval` flag can be passed directly.
+
+<details>
+<summary><b>XPolicyLab evaluation (original workflow)</b></summary>
+
+#### Install RoboDojo and XPolicyLab
 
 Use separate policy and simulator environments:
 
@@ -107,7 +164,7 @@ export ROBODOJO_ENV_PATH=/absolute/path/to/robodojo-simulator-env
 XPolicyLab must be located at `$ROBODOJO_PATH/XPolicyLab`. Absolute environment
 prefixes are recommended for non-interactive cluster jobs.
 
-### Evaluate a released checkpoint
+#### Evaluate a released checkpoint
 
 The StarVLA launcher delegates checkpoint download, hash verification, policy
 serving, simulator startup, and result collection to XPolicyLab:
@@ -119,6 +176,8 @@ bash examples/simBenchmarks/RoboDojo/eval_files/start_eval.sh \
   "$STARVLA_ENV_PATH" "$ROBODOJO_ENV_PATH" \
   <episode_count|native>
 ```
+
+</details>
 
 ## Released checkpoint results
 
