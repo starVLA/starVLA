@@ -16,8 +16,14 @@ AUTOTUNE="${AUTOTUNE:-0}"
 extra_args=()
 while (( $# > 0 )); do
   case "$1" in
-    -m|--mode) MODE="$2"; shift 2 ;;
-    -c|--ckpt) CKPT="$2"; shift 2 ;;
+    -m|--mode)
+      (( $# >= 2 )) || { echo "Error: $1 requires a value." >&2; exit 2; }
+      MODE="$2"; shift 2 ;;
+    --mode=*) MODE="${1#*=}"; shift ;;
+    -c|--ckpt)
+      (( $# >= 2 )) || { echo "Error: $1 requires a value." >&2; exit 2; }
+      CKPT="$2"; shift 2 ;;
+    --ckpt=*) CKPT="${1#*=}"; shift ;;
     --autotune) AUTOTUNE=1; shift ;;
     *) extra_args+=("$1"); shift ;;
   esac

@@ -190,6 +190,21 @@ class RoboTwinStartEvalLauncherTest(unittest.TestCase):
             self.assertIn("Usage:", res.stderr)
             self.assertFalse(output.exists())
 
+            # Missing option values fail cleanly instead of triggering `set -u` unbound variable errors.
+            for bad_flag in ("-c", "--ckpt", "-m", "--mode"):
+                res_bad = subprocess.run(
+                    ["bash", str(script), bad_flag],
+                    cwd=repo_root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_bad.returncode, 2)
+                self.assertIn(f"{bad_flag} requires a value", res_bad.stderr)
+                self.assertNotIn("unbound variable", res_bad.stderr)
+                self.assertFalse(output.exists())
+
     def test_defaults_k1_g1_passthrough_and_autotune(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         script = repo_root / "examples/simBenchmarks/Robotwin/eval_files/start_eval_roboscope.sh"
@@ -230,7 +245,7 @@ class RoboTwinStartEvalLauncherTest(unittest.TestCase):
             self.assertIn(expected_policy, argv[argv.index("--policy") + 1])
 
             res_auto = subprocess.run(
-                ["bash", str(script), "-m", "demo_clean", "-c", "/tmp/model.pt", "--autotune", "--cuda-mps"],
+                ["bash", str(script), "--mode=demo_randomized", "--ckpt=/tmp/model.pt", "--autotune", "--cuda-mps"],
                 cwd=repo_root,
                 env=env,
                 capture_output=True,
@@ -239,6 +254,8 @@ class RoboTwinStartEvalLauncherTest(unittest.TestCase):
             )
             self.assertEqual(res_auto.returncode, 0, msg=res_auto.stderr)
             argv_auto = output.read_text().splitlines()
+            self.assertEqual(argv_auto[:3], ["eval", "robotwin", "demo_randomized"])
+            self.assertEqual(argv_auto[argv_auto.index("--checkpoint") + 1], "/tmp/model.pt")
             self.assertNotIn("--concurrency", argv_auto)
             self.assertNotIn("--replicas", argv_auto)
             self.assertIn("--cuda-mps", argv_auto)

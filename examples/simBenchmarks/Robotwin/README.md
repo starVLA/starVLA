@@ -1,14 +1,14 @@
 # 🚀 RoboTwin 2.0 Evaluation
 
 This document provides instructions for evaluating StarVLA checkpoints on [RoboTwin 2.0](https://github.com/RoboTwin-Platform/RoboTwin) (`demo_clean` and `demo_randomized`).
-By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.0`), which installs the pinned RoboTwin simulator environment and verified seed cache in one command (no manual RoboTwin checkout or `eval_policy.py` patch required) and runs StarVLA checkpoints under the exact same observation preprocessing and `abs` action contract as the WebSocket path. Default commands run at `K1/G1` (`--concurrency 1 --replicas 1`, autotune off), with optional autotune or multi-worker/multi-GPU scaling when you want higher throughput.
+By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.0`). It installs the pinned RoboTwin runtime and verified seed cache in one command — no manual RoboTwin checkout or `eval_policy.py` patch required — and runs checkpoints under the same observation preprocessing and `abs` action contract as the legacy WebSocket path.
 
-The evaluation process consists of two steps:
+The evaluation workflow consists of two steps:
 
 1. Install `roboscope-kit` and build the RoboTwin runtime into `./robotwin` once (`roboscope build robotwin ./robotwin`).
-2. Run evaluation with a single command (`roboscope eval robotwin ...` or `bash examples/simBenchmarks/Robotwin/eval_files/start_eval_roboscope.sh ...`).
+2. Run evaluation with a single command (`roboscope eval robotwin ...` or `start_eval_roboscope.sh`), defaulting to `K1/G1` (`--concurrency 1 --replicas 1`, autotune off).
 
-We have verified that this workflow runs successfully on **NVIDIA RTX 4090** GPUs.
+Verified on **NVIDIA RTX 4090** GPUs (Linux x86_64 with `conda` or `micromamba`).
 
 # Results
 
@@ -224,14 +224,7 @@ The model is trained using the official **RobotWin 2.0 dataset**.
 
 ## 📦 1. Environment Setup
 
-`roboscope-kit` requires **Python 3.11+** (Linux x86_64 with `conda` or `micromamba`). From the StarVLA repository root, if your `starVLA` environment already uses Python 3.11+, install `roboscope-kit` directly into it and build the RoboTwin runtime into `./robotwin`:
-
-```bash
-pip install roboscope-kit
-roboscope build robotwin ./robotwin
-```
-
-If your `starVLA` environment uses Python 3.10, install `roboscope-kit` in a lightweight Python 3.12 environment (the `roboscope` CLI will launch the Policy with your `starVLA` Python; make sure `msgpack` is installed in your `starVLA` environment via `pip install msgpack` if not already present):
+`roboscope-kit` requires **Python 3.11+** (Linux x86_64 with `conda` or `micromamba`). Because StarVLA's default environment uses Python 3.10, install `roboscope-kit` in a lightweight Python 3.12 environment and build the RoboTwin runtime into `./robotwin` from the StarVLA repository root:
 
 ```bash
 conda create -n roboscope python=3.12 -y
@@ -240,7 +233,9 @@ pip install roboscope-kit
 roboscope build robotwin ./robotwin
 ```
 
-`roboscope build robotwin ./robotwin` creates a local `./robotwin` directory (with the pinned RoboTwin 2.0 simulator environment, assets, verified seed cache, and `benchmark-manifest.json`) and registers it for `roboscope eval` — no manual RoboTwin clone or `script/eval_policy.py` patch is needed. To share one ~45 GB runtime across checkouts, omit `./robotwin` (`roboscope build robotwin`, which installs into `~/.roboscope/benchmarks/robotwin`) or pass any custom path. If a download or build step is interrupted, re-run the same `roboscope build robotwin ./robotwin` command to continue from completed steps.
+- **Split-environment execution:** `roboscope eval` automatically injects `roboscope_kit` onto `--policy`'s `PYTHONPATH`, so your Python 3.10 `starVLA` environment does **not** need `roboscope-kit` installed — only `msgpack` (already pulled in by `deepspeed` in `requirements.txt`; run `pip install msgpack` inside `starVLA` if missing).
+- **Single-environment option (Python 3.11+):** If your `starVLA` environment already uses Python 3.11+, run `pip install roboscope-kit` and `roboscope build robotwin ./robotwin` directly inside `starVLA`, and omit `/path/to/starVLA/bin/python` / `STARVLA_PYTHON` in the commands below.
+- **Runtime directory & Git cleanliness:** `roboscope build robotwin ./robotwin` builds the pinned RoboTwin 2.0 simulator environment, assets, verified seed cache, and `benchmark-manifest.json` into `./robotwin`, writes a `*` `.gitignore` inside `./robotwin` (`roboscope-kit>=0.12.0`) so `git status` stays clean, and registers it for `roboscope eval` — no manual RoboTwin clone or `script/eval_policy.py` patch is needed. Omit `./robotwin` (`roboscope build robotwin`) to share one ~45 GB runtime under `~/.roboscope/benchmarks/robotwin`, or re-run the same command to resume an interrupted build.
 
 > **Protocol notes:**
 > - **Fixed verified seeds (`robotwin2-native-step-lim-v3`, `roboscope-kit>=0.12.0`):** Both `demo_clean` (candidate seeds from `1000000+`) and `demo_randomized` (candidate seeds from `100000+`, matching upstream `eval_policy.py --seed 0`) have **0 / 5,000** overlap with the official RoboTwin 2.0 training demonstrations and use deterministic per-seed instruction sampling.
@@ -248,7 +243,7 @@ roboscope build robotwin ./robotwin
 
 ## 🚀 2. Evaluation Workflow
 
-Run the evaluation **from the StarVLA repository root**.
+Run the evaluation **from the StarVLA repository root** (omit `/path/to/starVLA/bin/python` or `STARVLA_PYTHON` if `roboscope-kit` is installed inside the same Python 3.11+ `starVLA` environment).
 
 ### Default: Single-command evaluation with RoboScope Kit
 
@@ -259,32 +254,13 @@ roboscope eval robotwin demo_clean \
   --runtime ./robotwin \
   --concurrency 1 --replicas 1 \
   --checkpoint /path/to/checkpoint.pt \
-  --policy examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py
-```
-
-Evaluate selected tasks or fewer episodes per task (e.g., 2 tasks × 10 episodes = 20 episodes below, or omit `--tasks` with `--episodes 10` for 50 × 10 = 500 episodes, or pass `--quick-test`):
-
-```bash
-roboscope eval robotwin demo_clean \
-  --runtime ./robotwin \
-  --concurrency 1 --replicas 1 \
-  --tasks adjust_bottle,open_laptop \
-  --episodes 10 \
-  --checkpoint /path/to/checkpoint.pt \
-  --policy examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py
-```
-
-If `roboscope` runs in a separate environment from `starVLA`, specify the `starVLA` Python interpreter inside `--policy`:
-
-```bash
-roboscope eval robotwin demo_clean \
-  --runtime ./robotwin \
-  --concurrency 1 --replicas 1 \
-  --checkpoint /path/to/checkpoint.pt \
   --policy "/path/to/starVLA/bin/python examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py"
 ```
 
-**Multi-GPU and parallel throughput:** Fixed `K1/G1` uses one GPU and runs one episode at a time (~20.5 hours for all 5,000 `demo_clean` episodes on a single RTX 4090). On a single high-VRAM GPU, pass `--concurrency 8 --replicas 1` (or omit `--concurrency`/`--replicas` to enable autotune, optionally adding `--cuda-mps`). On an `N`-GPU machine (e.g., 8 GPUs via `CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7`), scale both workers and policy replicas (e.g., `--concurrency 8 --replicas 8` or higher `--concurrency`), or batch tasks with `--tasks` if you want incremental checkpoints:
+Common options:
+- **Subset of tasks or episodes:** add `--tasks adjust_bottle,open_laptop --episodes 10` (or `--episodes 10` alone for 50 × 10 = 500 episodes).
+- **Quick smoke test:** replace `--concurrency 1 --replicas 1` with `--quick-test` (`--quick-test` fixes `K1/G1` and cannot be combined with `--concurrency`/`--replicas`).
+- **Parallel & multi-GPU throughput:** Fixed `K1/G1` runs one episode at a time (~20.5 hours for all 5,000 `demo_clean` episodes on one RTX 4090). On a single high-VRAM GPU, pass `--concurrency 8 --replicas 1` (or omit `--concurrency`/`--replicas` to enable autotune, optionally with `--cuda-mps`). On an 8-GPU host, scale both workers and policy replicas:
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 roboscope eval robotwin demo_clean \
@@ -294,11 +270,11 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 roboscope eval robotwin demo_clean \
   --policy "/path/to/starVLA/bin/python examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py"
 ```
 
-Results, per-episode outcomes, and logs are written under `./roboscope-runs/robotwin-<suite>-<timestamp>/` (or `--output-dir`).
+Results, per-episode outcomes, and logs are written under `./roboscope-runs/robotwin-<suite>-<timestamp>/` (pass `--output-dir results/<run_name>` to store them inside the git-ignored `results/` directory).
 
 ### Wrapper entrypoint: `start_eval_roboscope.sh`
 
-`start_eval_roboscope.sh` is a thin wrapper around `roboscope eval robotwin` that defaults to `K1/G1` (autotune off), auto-detects `./robotwin` (falling back to `~/.roboscope`), forwards all extra arguments directly to `roboscope eval`, and leaves `start_eval.sh` untouched (omit `STARVLA_PYTHON` if `roboscope-kit` is installed inside the same Python 3.11+ `starVLA` environment):
+`start_eval_roboscope.sh` wraps `roboscope eval robotwin` at default `K1/G1` (autotune off), auto-detects `./robotwin` (falling back to `~/.roboscope`), forwards extra flags directly to `roboscope eval`, and leaves `start_eval.sh` untouched:
 
 ```bash
 # Selected tasks with 10 episodes each (default K1/G1)
@@ -317,7 +293,7 @@ bash examples/simBenchmarks/Robotwin/eval_files/start_eval_roboscope.sh \
     --concurrency 8 --replicas 1
 ```
 
-Environment variables: `STARVLA_PYTHON` (when `roboscope` runs in a separate Python 3.12 env), `UNNORM_KEY`, `ROBOTWIN_USE_BF16=0`, `RUNTIME`, `AUTOTUNE=1`. Any `roboscope eval` flag (`--tasks`, `--episodes`, `--concurrency`, `--replicas`, `--cuda-mps`, `--quick-test`, `--runtime`, `--output-dir`, etc.) can be passed directly.
+Wrapper flags & environment variables: `-m/--mode` (`ROBOTWIN_MODE`, default `demo_clean`), `-c/--ckpt` (`CKPT`, required), `--autotune` (`AUTOTUNE=1`, wrapper flag that omits default `K1/G1`), `STARVLA_PYTHON`, `UNNORM_KEY`, `ROBOTWIN_USE_BF16=0`, `RUNTIME`. Any `roboscope eval` flag (`--tasks`, `--episodes`, `--concurrency`, `--replicas`, `--cuda-mps`, `--quick-test`, `--runtime`, `--output-dir`, etc.) can be passed directly.
 
 <details>
 <summary><b>WebSocket evaluation (original workflow &amp; manual RoboTwin checkout)</b></summary>
