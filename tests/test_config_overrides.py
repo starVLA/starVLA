@@ -10,7 +10,7 @@ from unittest import mock
 import torch
 from omegaconf import OmegaConf
 
-from deployment.model_server import policy_wrapper, server_policy
+from deployment.model_server import policy_norm_processor, policy_wrapper, server_policy
 from starVLA.model.framework import base_framework
 
 
@@ -249,6 +249,31 @@ class PolicyServerOverrideTest(unittest.TestCase):
         self.assertEqual(wrapper.metadata["training_obs_image_size"], [128, 128])
         self.assertEqual(wrapper._model_cfg["framework"]["action_model"]["action_horizon"], 12)
 
+    def test_policy_server_wrapper_passes_config_overrides_to_norm_processor(self):
+        overrides = ["datasets.vla_data.data_mix=override_mix"]
+        model_cfg = _checkpoint_config()
+        norm_stats = {"key_a": {}}
+
+        with (
+            mock.patch.object(policy_wrapper.baseframework, "from_pretrained", return_value=_FakeServerModel()),
+            mock.patch.object(policy_wrapper, "read_mode_config", return_value=(model_cfg, norm_stats)),
+            mock.patch.object(policy_wrapper, "PolicyNormProcessor") as processor_cls,
+        ):
+            wrapper = policy_wrapper.PolicyServerWrapper(
+                ckpt_path="/tmp/model.pt",
+                device="cpu",
+                config_overrides=overrides,
+            )
+            wrapper.get_norm_processor("key_b")
+
+        self.assertEqual(
+            processor_cls.call_args_list,
+            [
+                mock.call("/tmp/model.pt", unnorm_key=None, config_overrides=overrides),
+                mock.call("/tmp/model.pt", unnorm_key="key_b", config_overrides=overrides),
+            ],
+        )
+
     def test_policy_server_wrapper_rejects_bare_string_config_overrides(self):
         model_cfg = _checkpoint_config()
         norm_stats = {"key_a": {}, "key_b": {}}
@@ -323,6 +348,32 @@ class PolicyServerOverrideTest(unittest.TestCase):
         rendered_logs = "\n".join(str(args) for args in info_messages)
         self.assertNotIn("false", rendered_logs)
         self.assertNotIn("do-not-log", rendered_logs)
+
+
+class PolicyNormProcessorOverrideTest(unittest.TestCase):
+    """A checkpoint whose ``data_mix`` was renamed after training, fixed with a ``data_mix`` override."""
+
+    def _build(self, overrides=None):
+        config = _checkpoint_config()
+        config["datasets"]["vla_data"]["data_mix"] = "renamed_mix"
+        with (
+            mock.patch.object(policy_norm_processor, "read_mode_config", return_value=(config, {"key_a": {}})),
+            mock.patch.dict(policy_norm_processor.DATASET_NAMED_MIXTURES, {"current_mix": [("ds", 1.0, "robot_x")]}),
+        ):
+            policy_norm_processor.PolicyNormProcessor("/tmp/model.pt", config_overrides=overrides)
+
+    def test_checkpoint_data_mix_is_used_without_overrides(self):
+        with self.assertRaisesRegex(KeyError, "data_mix='renamed_mix' not in DATASET_NAMED_MIXTURES"):
+            self._build()
+
+    def test_data_mix_override_is_used_to_resolve_robot_type(self):
+        # The override resolves through the registry to the mixture's robot_type, which is then looked up.
+        with self.assertRaisesRegex(KeyError, "robot_type='robot_x' not in ROBOT_TYPE_CONFIG_MAP"):
+            self._build(["datasets.vla_data.data_mix=current_mix"])
+
+    def test_bare_string_config_overrides_is_rejected(self):
+        with self.assertRaisesRegex(TypeError, "sequence of KEY=VALUE strings"):
+            self._build("datasets.vla_data.data_mix=current_mix")
 
 
 class LiberoLauncherOverrideTest(unittest.TestCase):

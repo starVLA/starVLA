@@ -6,7 +6,8 @@ This class replaces the hand-rolled un-normalization math that previously
 lived in every eval client. It rebuilds the *exact* ``ComposedModalityTransform``
 used at training time from a checkpoint:
 
-  1. Read ``config.yaml`` next to the ckpt → resolve ``data_mix`` →
+  1. Read ``config.yaml`` next to the ckpt (plus optional ``config_overrides``)
+     → resolve ``data_mix`` →
      look up ``robot_type`` from ``DATASET_NAMED_MIXTURES`` →
      fetch the ``DataConfig`` from ``ROBOT_TYPE_CONFIG_MAP``.
   2. Build the transform pipeline via ``data_config.transform()``.
@@ -38,6 +39,7 @@ from starVLA.dataloader.gr00t_lerobot.schema import (
     StateActionMetadata,
 )
 from starVLA.dataloader.gr00t_lerobot.transform.base import ComposedModalityTransform
+from starVLA.model.framework.base_framework import merge_config_overrides
 from starVLA.model.framework.share_tools import read_mode_config
 
 logger = logging.getLogger(__name__)
@@ -246,11 +248,20 @@ class PolicyNormProcessor:
             ``config.yaml`` and ``dataset_statistics.json`` two dirs up).
         unnorm_key: Which top-level key in ``dataset_statistics.json`` to use.
             ``None`` → auto-pick the only key.
+        config_overrides: Optional OmegaConf dotlist overrides applied to the
+            checkpoint's ``config.yaml`` before ``data_mix`` is resolved, the
+            same ones ``baseframework.from_pretrained`` receives.
     """
 
-    def __init__(self, ckpt_path: str, unnorm_key: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        ckpt_path: str,
+        unnorm_key: Optional[str] = None,
+        config_overrides: Optional[Sequence[str]] = None,
+    ) -> None:
         self._ckpt_path = str(ckpt_path)
         cfg, norm_stats = read_mode_config(self._ckpt_path)
+        cfg = merge_config_overrides(cfg, config_overrides)
         self._model_cfg = cfg
         self._norm_stats = norm_stats
 
