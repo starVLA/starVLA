@@ -78,7 +78,7 @@ It registers the 35-task mixture as `robodojo_v21_all_h50_q99`, with a
 
 ## Evaluation
 
-By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.0`). It builds the pinned RoboDojo simulator (Isaac Sim 5.1) and its benchmark assets in one command, and serves the released checkpoints with the same observation/action contract as the XPolicyLab launcher below: three RGB views resized to 224 x 224 with OpenCV `INTER_AREA`, the raw 14D joint state normalized with the checkpoint's `arx_x5` q99 statistics, and 16 of the 50 predicted actions executed per replanning step.
+By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.1`). It builds the pinned RoboDojo simulator (Isaac Sim 5.1) and its benchmark assets in one command, and serves the released checkpoints with the same observation/action contract as the XPolicyLab launcher below: three RGB views resized to 224 x 224 with OpenCV `INTER_AREA`, the raw 14D joint state normalized with the checkpoint's `arx_x5` q99 statistics, and 16 of the 50 predicted actions executed per replanning step.
 
 ### Environment setup
 
@@ -186,6 +186,17 @@ model cards. The protocol contains 42 evaluation tasks, 50 episodes per task,
 and 2,100 episodes per policy. Values are **success rate (%) / score**; higher
 is better for both. The policies train on 35 tasks, while the complete
 evaluation includes held-out and open tasks.
+
+> **Not the episode set of a default Kit run.** These tables cover 42 tasks ×
+> 50 episodes = 2,100 episodes per policy on one layout seed, which the model
+> cards do not state. Kit's `arx_x5` suite replays the seed-1 layouts, where 12
+> of the 42 tasks (`arrange_largest_number`, `fold_clothes`, `hang_mugs`,
+> `make_toast`, `pack_objects_into_box`, `pour_liquid_into_cup`, `push_T`,
+> `sort_nesting_dolls_by_size`, `stack_blocks`, `stack_bowls`,
+> `store_laptop_and_headphones`, `sweep_blocks`) have 25 layouts, so a full run
+> is 1,800 episodes. A default `roboscope eval robodojo arx_x5` run is therefore
+> not a reproduction of these tables; success rates also depend strongly on the
+> layout seed (see the protocol notes above).
 
 ### Overall and category summary
 
