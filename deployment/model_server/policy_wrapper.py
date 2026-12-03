@@ -62,6 +62,7 @@ class PolicyServerWrapper:
         config_overrides: Sequence[str] | None = None,
     ) -> None:
         self._ckpt_path = str(ckpt_path)
+        self._config_overrides = config_overrides
 
         logging.info("PolicyServerWrapper: loading framework from %s", self._ckpt_path)
         framework = baseframework.from_pretrained(self._ckpt_path, config_overrides=config_overrides)
@@ -120,7 +121,7 @@ class PolicyServerWrapper:
         cache_key = unnorm_key if unnorm_key is not None else "__default__"
         if cache_key not in self._norm_processors:
             self._norm_processors[cache_key] = PolicyNormProcessor(
-                self._ckpt_path, unnorm_key=unnorm_key
+                self._ckpt_path, unnorm_key=unnorm_key, config_overrides=self._config_overrides
             )
         return self._norm_processors[cache_key]
 
