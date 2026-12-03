@@ -1,7 +1,7 @@
 # 🚀 RoboTwin 2.0 Evaluation
 
 This document provides instructions for evaluating StarVLA checkpoints on [RoboTwin 2.0](https://github.com/RoboTwin-Platform/RoboTwin) (`demo_clean` and `demo_randomized`).
-By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.0`). It installs the pinned RoboTwin runtime and verified seed cache in one command — no manual RoboTwin checkout or `eval_policy.py` patch required — and runs checkpoints under the same observation preprocessing and `abs` action contract as the legacy WebSocket path.
+By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.1`). It installs the pinned RoboTwin runtime and verified seed cache in one command — no manual RoboTwin checkout or `eval_policy.py` patch required — and runs checkpoints under the same observation preprocessing and `abs` action contract as the legacy WebSocket path.
 
 The evaluation workflow consists of two steps:
 
@@ -235,10 +235,10 @@ roboscope build robotwin ./robotwin
 
 - **Split-environment execution:** `roboscope eval` automatically injects `roboscope_kit` onto `--policy`'s `PYTHONPATH`, so your Python 3.10 `starVLA` environment does **not** need `roboscope-kit` installed — only `msgpack` (already pulled in by `deepspeed` in `requirements.txt`; run `pip install msgpack` inside `starVLA` if missing).
 - **Single-environment option (Python 3.11+):** If your `starVLA` environment already uses Python 3.11+, run `pip install roboscope-kit` and `roboscope build robotwin ./robotwin` directly inside `starVLA`, and omit `/path/to/starVLA/bin/python` / `STARVLA_PYTHON` in the commands below.
-- **Runtime directory & Git cleanliness:** `roboscope build robotwin ./robotwin` builds the pinned RoboTwin 2.0 simulator environment, assets, verified seed cache, and `benchmark-manifest.json` into `./robotwin`, writes a `*` `.gitignore` inside `./robotwin` (`roboscope-kit>=0.12.0`) so `git status` stays clean, and registers it for `roboscope eval` — no manual RoboTwin clone or `script/eval_policy.py` patch is needed. Omit `./robotwin` (`roboscope build robotwin`) to share one ~45 GB runtime under `~/.roboscope/benchmarks/robotwin`, or re-run the same command to resume an interrupted build.
+- **Runtime directory & Git cleanliness:** `roboscope build robotwin ./robotwin` builds the pinned RoboTwin 2.0 simulator environment, assets, verified seed cache, and `benchmark-manifest.json` into `./robotwin`, writes a `*` `.gitignore` inside `./robotwin` (and `roboscope eval` writes one inside the default `./roboscope-runs/` output directory in `roboscope-kit>=0.12.1`) so `git status` stays clean, and registers it for `roboscope eval` — no manual RoboTwin clone or `script/eval_policy.py` patch is needed. Omit `./robotwin` (`roboscope build robotwin`) to share one ~45 GB runtime under `~/.roboscope/benchmarks/robotwin`, or re-run the same command to resume an interrupted build.
 
 > **Protocol notes:**
-> - **Fixed verified seeds (`robotwin2-native-step-lim-v3`, `roboscope-kit>=0.12.0`):** Both `demo_clean` (candidate seeds from `1000000+`) and `demo_randomized` (candidate seeds from `100000+`, matching upstream `eval_policy.py --seed 0`) have **0 / 5,000** overlap with the official RoboTwin 2.0 training demonstrations and use deterministic per-seed instruction sampling.
+> - **Fixed verified seeds (`robotwin2-native-step-lim-v3`, `roboscope-kit>=0.12.1`):** Both `demo_clean` (candidate seeds from `1000000+`) and `demo_randomized` (candidate seeds from `100000+`, matching upstream `eval_policy.py --seed 0`) have **0 / 5,000** overlap with the official RoboTwin 2.0 training demonstrations and use deterministic per-seed instruction sampling.
 > - **Action mode:** `roboscope_robotwin_policy.py` implements `abs` joint-action evaluation (matching StarVLA's RoboTwin training configs).
 
 ## 🚀 2. Evaluation Workflow
@@ -261,17 +261,9 @@ Common options:
 - **Subset of tasks or episodes:** add `--tasks adjust_bottle,open_laptop --episodes 10` (or `--episodes 10` alone for 50 × 10 = 500 episodes).
 - **Quick smoke test:** replace `--concurrency 1 --replicas 1` with `--quick-test` (`--quick-test` fixes `K1/G1` and cannot be combined with `--concurrency`/`--replicas`).
 - **Config overrides:** pass repeatable `--config-override KEY=VALUE` inside `--policy` to override the checkpoint config, for example `--config-override framework.qwenvl.base_vlm=/path/to/Qwen3-VL-4B-Instruct` when the base VLM is not under the repository root.
-- **Parallel & multi-GPU throughput:** Fixed `K1/G1` runs one episode at a time (~20.5 hours for all 5,000 `demo_clean` episodes on one RTX 4090). On a single high-VRAM GPU, pass `--concurrency 8 --replicas 1` (or omit `--concurrency`/`--replicas` to enable autotune, optionally with `--cuda-mps`). On an 8-GPU host, scale both workers and policy replicas:
+- **Parallel throughput:** On a single high-VRAM GPU (verified on RTX 4090 48 GiB), pass `--concurrency 8 --replicas 1`, or omit `--concurrency`/`--replicas` to enable autotune (optionally with `--cuda-mps`).
 
-```bash
-CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 roboscope eval robotwin demo_clean \
-  --runtime ./robotwin \
-  --concurrency 8 --replicas 8 \
-  --checkpoint /path/to/checkpoint.pt \
-  --policy "/path/to/starVLA/bin/python examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py"
-```
-
-Results, per-episode outcomes, and logs are written under `./roboscope-runs/robotwin-<suite>-<timestamp>/` (pass `--output-dir results/<run_name>` to store them inside the git-ignored `results/` directory).
+Results, per-episode outcomes, and logs are written under `./roboscope-runs/robotwin-<suite>-<timestamp>/` (automatically git-ignored with a `*` `.gitignore` by `roboscope-kit>=0.12.1`, or pass `--output-dir <dir>`).
 
 ### Wrapper entrypoint: `start_eval_roboscope.sh`
 
