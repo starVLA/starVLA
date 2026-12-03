@@ -102,7 +102,7 @@ bash examples/simBenchmarks/calvin/train_files/run_calvin_train.sh
 
 ### Environment setup
 
-`roboscope-kit` requires **Python 3.11+** (Linux x86_64 with `uv`). Because StarVLA's default environment uses Python 3.10, install `roboscope-kit` in a lightweight Python 3.12 environment and build the CALVIN runtime into `./calvin` from the StarVLA repository root:
+`roboscope-kit` requires **Python 3.11+** (Linux x86_64 with `uv`) in every process that imports it, including the `starVLA` process that serves the Policy. Install the `roboscope` CLI in a lightweight Python 3.12 environment and build the CALVIN runtime into `./calvin` from the StarVLA repository root:
 
 ```bash
 conda create -n roboscope python=3.12 -y
@@ -111,7 +111,7 @@ pip install roboscope-kit
 roboscope build calvin ./calvin
 ```
 
-- **Split-environment execution:** `roboscope eval` automatically injects `roboscope_kit` onto `--policy`'s `PYTHONPATH`, so your Python 3.10 `starVLA` environment does **not** need `roboscope-kit` installed — only `msgpack` (already pulled in by `deepspeed` in `requirements.txt`; run `pip install msgpack` inside `starVLA` if missing).
+- **Split-environment execution:** `roboscope eval` automatically injects `roboscope_kit` onto `--policy`'s `PYTHONPATH`, so your `starVLA` environment does **not** need `roboscope-kit` installed — only `msgpack` (already pulled in by `deepspeed` in `requirements.txt`; run `pip install msgpack` inside `starVLA` if missing). That environment must still be **Python 3.11+**, because the Policy imports `roboscope_kit` and RoboScope Kit does not support Python 3.10, even through `PYTHONPATH`. If your `starVLA` environment uses Python 3.10, create the one you evaluate with using `python=3.11` and the same `requirements.txt`.
 - **Single-environment option (Python 3.11+):** If your `starVLA` environment already uses Python 3.11+, run `pip install roboscope-kit` and `roboscope build calvin ./calvin` directly inside `starVLA`, and omit `/path/to/starVLA/bin/python` / `STARVLA_PYTHON` in the commands below.
 - **Runtime directory & Git cleanliness:** `roboscope build calvin ./calvin` checks out the pinned `mees/calvin` and `calvin_env` sources, builds the CALVIN Python environment, downloads and verifies the official 1,000 evaluation sequences, writes `benchmark-manifest.json`, and writes a `*` `.gitignore` inside `./calvin` so `git status` stays clean. Omit `./calvin` to share one runtime under `~/.roboscope/benchmarks/calvin`.
 
