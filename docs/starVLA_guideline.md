@@ -285,7 +285,7 @@ Edit `--num_processes` in the script and `num_processes` in `starVLA/config/deep
 
 ## 7. Evaluate a Pretrained Checkpoint
 
-By default, LIBERO evaluation runs through [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.0`), which builds the pinned LIBERO simulator environment and runs evaluation in one command.
+By default, LIBERO evaluation runs through [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.1`), which builds the pinned LIBERO simulator environment and runs evaluation in one command.
 
 ### Step 0: Install RoboScope Kit and build the LIBERO runtime
 
@@ -336,7 +336,7 @@ bash examples/simBenchmarks/LIBERO/eval_files/eval_libero_roboscope.sh
 
 - Each task runs 50 episodes by default. For a shorter run, pass `--episodes N`, or replace `--concurrency 1 --replicas 1` with `--quick-test` (with `eval_libero_roboscope.sh`, passing `--quick-test` drops `--concurrency 1 --replicas 1` automatically).
 - Default evaluation runs at `--concurrency 1 --replicas 1` (`K1/G1`) without autotuning. Omit `--concurrency 1 --replicas 1` (or set `AUTOTUNE=1` with `eval_libero_roboscope.sh`, optionally adding `--cuda-mps`) to automatically tune parallel workers and policy replicas.
-- Per-episode results, summary JSON, and logs are saved under `./roboscope-runs/` (or pass `--output-dir results/<run_name>` to write inside the git-ignored `results/` directory).
+- Per-episode results, summary JSON, and logs are saved under `./roboscope-runs/` (automatically git-ignored with a `*` `.gitignore` by `roboscope-kit>=0.12.1`, or pass `--output-dir <dir>` to write elsewhere).
 
 > **Tip:** To evaluate your own trained checkpoint, point `--checkpoint` (or `CKPT`) to `results/Checkpoints/{run_id}/checkpoints/steps_XXXXX_pytorch_model.pt`. The original two-terminal WebSocket scripts (`run_policy_server.sh` + `eval_libero.sh`) remain untouched — see [`examples/simBenchmarks/LIBERO/README.md`](../examples/simBenchmarks/LIBERO/README.md).
 

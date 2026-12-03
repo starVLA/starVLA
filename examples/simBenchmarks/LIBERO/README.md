@@ -1,7 +1,7 @@
 # 🚀 LIBERO Evaluation
 
 This document provides instructions for reproducing our **experimental results** with LIBERO.
-By default, LIBERO evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.0`). It installs the pinned LIBERO runtime in one command and evaluates StarVLA checkpoints under the same LIBERO protocol and preprocessing as the legacy WebSocket path.
+By default, LIBERO evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.1`). It installs the pinned LIBERO runtime in one command and evaluates StarVLA checkpoints under the same LIBERO protocol and preprocessing as the legacy WebSocket path.
 
 The evaluation workflow consists of two steps:
 
@@ -95,7 +95,7 @@ bash examples/simBenchmarks/LIBERO/eval_files/eval_libero_roboscope.sh
 
 Environment variables: `CKPT` (required), `STARVLA_PYTHON`, `TASK_SUITE_NAME`, `NUM_TRIALS_PER_TASK`, `UNNORM_KEY`, `USE_BF16=0`, `USE_CANONICAL_FORWARD`, `RUNTIME`, `OUTPUT_DIR`, `AUTOTUNE=1`.
 
-Results, per-episode outcomes, and logs are written under `./roboscope-runs/<benchmark>-<suite>-<timestamp>/` (pass `--output-dir results/<run_name>` or `OUTPUT_DIR=results/<run_name>` to store them inside the git-ignored `results/` directory). RoboScope Kit disables per-episode replay video encoding by default for speed.
+Results, per-episode outcomes, and logs are written under `./roboscope-runs/<benchmark>-<suite>-<timestamp>/` (automatically git-ignored with a `*` `.gitignore` by `roboscope-kit>=0.12.1`, or pass `--output-dir` / `OUTPUT_DIR`). RoboScope Kit disables per-episode replay video encoding by default for speed.
 
 ### Released Qwen3-PI LIBERO checkpoint compatibility
 
