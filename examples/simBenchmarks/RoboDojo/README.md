@@ -82,7 +82,7 @@ By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/Rob
 
 ### Environment setup
 
-`roboscope-kit` requires **Python 3.11+**. The RoboDojo runtime needs Linux x86_64 with glibc 2.35+ (Ubuntu 22.04 or later) and an NVIDIA RTX GPU. Because StarVLA's default environment uses Python 3.10, install `roboscope-kit` in a lightweight Python 3.12 environment and build the RoboDojo runtime into `./robodojo` from the StarVLA repository root:
+`roboscope-kit` requires **Python 3.11+** in every process that imports it, including the `starVLA` process that serves the Policy. The RoboDojo runtime needs Linux x86_64 with glibc 2.35+ (Ubuntu 22.04 or later) and an NVIDIA RTX GPU. Install the `roboscope` CLI in a lightweight Python 3.12 environment and build the RoboDojo runtime into `./robodojo` from the StarVLA repository root:
 
 ```bash
 conda create -n roboscope python=3.12 -y
@@ -92,7 +92,7 @@ roboscope build robodojo ./robodojo
 ```
 
 - **Isaac Sim license:** the build asks you to accept the [NVIDIA Omniverse license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html); pass `--accept-licenses` in non-interactive shells. The asset download is about 41 GB.
-- **Split-environment execution:** `roboscope eval` automatically injects `roboscope_kit` onto `--policy`'s `PYTHONPATH`, so your Python 3.10 `starVLA` environment does **not** need `roboscope-kit` installed — only `msgpack` (already pulled in by `deepspeed` in `requirements.txt`; run `pip install msgpack` inside `starVLA` if missing).
+- **Split-environment execution:** `roboscope eval` automatically injects `roboscope_kit` onto `--policy`'s `PYTHONPATH`, so your `starVLA` environment does **not** need `roboscope-kit` installed — only `msgpack` (already pulled in by `deepspeed` in `requirements.txt`; run `pip install msgpack` inside `starVLA` if missing). That environment must still be **Python 3.11+**, because the Policy imports `roboscope_kit` and RoboScope Kit does not support Python 3.10, even through `PYTHONPATH`. If your `starVLA` environment uses Python 3.10, create the one you evaluate with using `python=3.11` and the same `requirements.txt`.
 - **Single-environment option (Python 3.11+):** If your `starVLA` environment already uses Python 3.11+, run `pip install roboscope-kit` and `roboscope build robodojo ./robodojo` directly inside `starVLA`, and omit `/path/to/starVLA/bin/python` / `STARVLA_PYTHON` in the commands below.
 - **Runtime directory & Git cleanliness:** `roboscope build robodojo ./robodojo` writes a `*` `.gitignore` inside `./robodojo` so `git status` stays clean, and registers the path for `roboscope eval`. Omit `./robodojo` to share one runtime under `~/.roboscope/benchmarks/robodojo`, or re-run the same command to resume an interrupted build.
 
