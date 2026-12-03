@@ -260,6 +260,7 @@ roboscope eval robotwin demo_clean \
 Common options:
 - **Subset of tasks or episodes:** add `--tasks adjust_bottle,open_laptop --episodes 10` (or `--episodes 10` alone for 50 × 10 = 500 episodes).
 - **Quick smoke test:** replace `--concurrency 1 --replicas 1` with `--quick-test` (`--quick-test` fixes `K1/G1` and cannot be combined with `--concurrency`/`--replicas`).
+- **Config overrides:** pass repeatable `--config-override KEY=VALUE` inside `--policy` to override the checkpoint config, for example `--config-override framework.qwenvl.base_vlm=/path/to/Qwen3-VL-4B-Instruct` when the base VLM is not under the repository root.
 - **Parallel & multi-GPU throughput:** Fixed `K1/G1` runs one episode at a time (~20.5 hours for all 5,000 `demo_clean` episodes on one RTX 4090). On a single high-VRAM GPU, pass `--concurrency 8 --replicas 1` (or omit `--concurrency`/`--replicas` to enable autotune, optionally with `--cuda-mps`). On an 8-GPU host, scale both workers and policy replicas:
 
 ```bash
@@ -293,7 +294,7 @@ bash examples/simBenchmarks/Robotwin/eval_files/start_eval_roboscope.sh \
     --concurrency 8 --replicas 1
 ```
 
-Wrapper flags & environment variables: `-m/--mode` (`ROBOTWIN_MODE`, default `demo_clean`), `-c/--ckpt` (`CKPT`, required), `--autotune` (`AUTOTUNE=1`, wrapper flag that omits default `K1/G1`), `STARVLA_PYTHON`, `UNNORM_KEY`, `ROBOTWIN_USE_BF16=0`, `RUNTIME`. Any `roboscope eval` flag (`--tasks`, `--episodes`, `--concurrency`, `--replicas`, `--cuda-mps`, `--quick-test`, `--runtime`, `--output-dir`, etc.) can be passed directly.
+Wrapper flags & environment variables: `-m/--mode` (`ROBOTWIN_MODE`, default `demo_clean`), `-c/--ckpt` (`CKPT`, required), `--autotune` (`AUTOTUNE=1`, wrapper flag that omits default `K1/G1`), `STARVLA_PYTHON`, `UNNORM_KEY`, `CONFIG_OVERRIDE` (space-separated `KEY=VALUE` config overrides), `ROBOTWIN_USE_BF16=0`, `RUNTIME`. Any `roboscope eval` flag (`--tasks`, `--episodes`, `--concurrency`, `--replicas`, `--cuda-mps`, `--quick-test`, `--runtime`, `--output-dir`, etc.) can be passed directly.
 
 <details>
 <summary><b>WebSocket evaluation (original workflow &amp; manual RoboTwin checkout)</b></summary>

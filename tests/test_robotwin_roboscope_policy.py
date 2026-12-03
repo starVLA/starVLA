@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -114,7 +115,13 @@ class RoboscopeRoboTwinPolicyTest(unittest.TestCase):
 
         self.assertEqual(
             _FakeWrapper.init_calls[0],
-            {"ckpt_path": "/tmp/model.pt", "device": "cpu", "use_bf16": False, "unnorm_key": "new_embodiment"},
+            {
+                "ckpt_path": "/tmp/model.pt",
+                "device": "cpu",
+                "use_bf16": False,
+                "unnorm_key": "new_embodiment",
+                "config_overrides": [],
+            },
         )
         self.assertEqual(caps.supported_benchmarks, (self.kit.BenchmarkName.ROBOTWIN,))
         self.assertEqual(
@@ -153,11 +160,28 @@ class RoboscopeRoboTwinPolicyTest(unittest.TestCase):
             mock.patch.object(self.module, "run", side_effect=lambda p: captured.setdefault("policy", p)),
             mock.patch.object(self.module.os, "chdir") as mock_chdir,
         ):
-            self.module.main(["--no-bf16", "--unnorm-key", "new_embodiment"])
+            self.module.main(
+                [
+                    "--no-bf16",
+                    "--unnorm-key",
+                    "new_embodiment",
+                    "--config-override",
+                    "framework.qwenvl.base_vlm=/models/Qwen3-VL-4B-Instruct",
+                    "--config-override",
+                    "framework.action_model.action_horizon=16",
+                ]
+            )
         mock_chdir.assert_called_once_with(self.module.REPO_ROOT)
         policy = captured["policy"]
         self.assertFalse(policy.use_bf16)
         self.assertEqual(policy.unnorm_key, "new_embodiment")
+        self.assertEqual(
+            policy.config_overrides,
+            [
+                "framework.qwenvl.base_vlm=/models/Qwen3-VL-4B-Instruct",
+                "framework.action_model.action_horizon=16",
+            ],
+        )
 
 
 class RoboTwinStartEvalLauncherTest(unittest.TestCase):
@@ -259,6 +283,23 @@ class RoboTwinStartEvalLauncherTest(unittest.TestCase):
             self.assertNotIn("--concurrency", argv_auto)
             self.assertNotIn("--replicas", argv_auto)
             self.assertIn("--cuda-mps", argv_auto)
+
+            override_env = {**env, "CONFIG_OVERRIDE": "framework.qwenvl.base_vlm=/models/qwen a.b=1"}
+            res_override = subprocess.run(
+                ["bash", str(script), "-c", "/tmp/model.pt"],
+                cwd=repo_root,
+                env=override_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_override.returncode, 0, msg=res_override.stderr)
+            argv_override = output.read_text().splitlines()
+            policy_words = shlex.split(argv_override[argv_override.index("--policy") + 1])
+            self.assertEqual(
+                policy_words[-4:],
+                ["--config-override", "framework.qwenvl.base_vlm=/models/qwen", "--config-override", "a.b=1"],
+            )
 
     def test_detects_local_runtime_without_changing_cwd(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]

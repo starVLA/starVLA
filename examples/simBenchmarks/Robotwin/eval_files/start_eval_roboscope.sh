@@ -39,6 +39,8 @@ policy_args=()
 policy_args+=("${STARVLA_DIR}/examples/simBenchmarks/Robotwin/eval_files/roboscope_robotwin_policy.py")
 [[ "${ROBOTWIN_USE_BF16:-1}" == "0" ]] && policy_args+=(--no-bf16)
 [[ -n "${UNNORM_KEY:-}" ]] && policy_args+=(--unnorm-key "${UNNORM_KEY}")
+# CONFIG_OVERRIDE: space-separated KEY=VALUE OmegaConf overrides applied to the checkpoint config.
+for override in ${CONFIG_OVERRIDE:-}; do policy_args+=(--config-override "${override}"); done
 printf -v policy_cmd '%q ' "${policy_args[@]}"
 
 cmd=("${ROBOSCOPE_BIN}" eval robotwin "${MODE}" --checkpoint "${CKPT}" --policy "${policy_cmd% }")
