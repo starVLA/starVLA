@@ -1,7 +1,7 @@
 # 🚀 Calvin Training and Evaluation
 
 This document describes how to **train and evaluate StarVLA models on the Calvin benchmark**, including dataset preparation, training configuration, and evaluation procedures.
-By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.0`): it builds the pinned CALVIN simulator in one command and runs the official 1,000-sequence CALVIN challenge with the same preprocessing and gripper handling as the WebSocket client, without downloading the CALVIN dataset.
+By default, evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.1`): it builds the pinned CALVIN simulator in one command and runs the official 1,000-sequence CALVIN challenge with the same preprocessing and gripper handling as the WebSocket client, without downloading the CALVIN dataset.
 
 > **Note:** Calvin benchmark experiments were conducted by the UNT team. For inquiries, please contact Zhijie Song (1600013008@pku.edu.cn) or Feng Yan (bphengyan@163.com).
 
