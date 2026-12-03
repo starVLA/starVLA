@@ -136,7 +136,7 @@ Common options:
 - **Un-normalization key:** the policy auto-selects the checkpoint's only `dataset_statistics.json` key; pass `--unnorm-key franka` inside `--policy` for multi-dataset checkpoints.
 - **Checkpoints whose `config.yaml` names `data_mix: calvin_task_D_D`:** the CALVIN mixture is now registered as `calvin_task_D_D_v3.0` (the same `libero_franka` data config), and `PolicyServerWrapper` reads `data_mix` from the checkpoint's `config.yaml` when it builds the normalizer, so both this workflow and `server_policy.py` stop with `data_mix='calvin_task_D_D' not in DATASET_NAMED_MIXTURES`. Change that value to `calvin_task_D_D_v3.0` in (a copy of) the checkpoint directory.
 
-Results (average length and `task_1`–`task_5` success rates), per-sequence records, and logs are written under `./roboscope-runs/calvin-<suite>-<timestamp>/` (pass `--output-dir results/<run_name>` to store them inside the git-ignored `results/` directory).
+Results (average length and `task_1`–`task_5` success rates), per-sequence records, and logs are written under `./roboscope-runs/calvin-<suite>-<timestamp>/` (automatically git-ignored with a `*` `.gitignore` by `roboscope-kit>=0.12.1`, or pass `--output-dir` / `OUTPUT_DIR`).
 
 ### Wrapper entrypoint: `eval_calvin_roboscope.sh`
 
