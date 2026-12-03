@@ -116,7 +116,7 @@ Common options:
 - **Parallel simulators:** the policy is stateless between requests, so one replica can serve several simulator workers: `--concurrency K --replicas 1` (each worker runs its own Isaac Sim process), or omit both flags to let RoboScope Kit autotune them.
 - **Config overrides:** pass repeatable `--config-override key=value` inside `--policy` (for example a local `framework.qwenvl.base_vlm` path). Only the QwenOFT checkpoint has been evaluated with this workflow so far.
 
-Results, per-episode records (success and RoboDojo's partial score), and logs are written under `./roboscope-runs/robodojo-<suite>-<timestamp>/` (pass `--output-dir results/<run_name>` to store them inside the git-ignored `results/` directory).
+Results, per-episode records (success and RoboDojo's partial score), and logs are written under `./roboscope-runs/robodojo-<suite>-<timestamp>/` (automatically git-ignored with a `*` `.gitignore` by `roboscope-kit>=0.12.1`, or pass `--output-dir <dir>`).
 
 ### Wrapper entrypoint: `start_eval_roboscope.sh`
 
@@ -189,14 +189,19 @@ evaluation includes held-out and open tasks.
 
 > **Not the episode set of a default Kit run.** These tables cover 42 tasks ×
 > 50 episodes = 2,100 episodes per policy on one layout seed, which the model
-> cards do not state. Kit's `arx_x5` suite replays the seed-1 layouts, where 12
-> of the 42 tasks (`arrange_largest_number`, `fold_clothes`, `hang_mugs`,
+> cards do not state. For the 12 Generalization tasks that have a `_random`
+> variant (`arrange_largest_number`, `fold_clothes`, `hang_mugs`,
 > `make_toast`, `pack_objects_into_box`, `pour_liquid_into_cup`, `push_T`,
 > `sort_nesting_dolls_by_size`, `stack_blocks`, `stack_bowls`,
-> `store_laptop_and_headphones`, `sweep_blocks`) have 25 layouts, so a full run
-> is 1,800 episodes. A default `roboscope eval robodojo arx_x5` run is therefore
-> not a reproduction of these tables; success rates also depend strongly on the
-> layout seed (see the protocol notes above).
+> `store_laptop_and_headphones`, `sweep_blocks`), RoboDojo's official summary
+> (`scripts/internal/summarize_result.py`) merges 25 base and 25 `_random`
+> episodes into the task's 50. Kit's `arx_x5` suite replays only the 25 base
+> layouts of those tasks (1,800 episodes in total) and `arx_x5_randomized` the
+> 25 `_random` ones (300 episodes), both on layout seed 1. A default
+> `roboscope eval robodojo arx_x5` run is therefore not a reproduction of these
+> tables: that needs both suites, the 25 + 25 merge for those 12 tasks, and the
+> same layout seed, since success rates depend strongly on it (see the protocol
+> notes above).
 
 ### Overall and category summary
 
