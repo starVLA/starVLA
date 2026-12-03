@@ -114,7 +114,7 @@ Common options:
 - **Specific tasks or fewer layouts:** add `--tasks insert_tubes,build_tower --episodes 10`; replace `arx_x5` with `arx_x5_randomized` for the randomized variants, or pass both suites.
 - **Quick smoke test:** replace `--concurrency 1 --replicas 1` with `--quick-test` (one episode of the suite's first task).
 - **Parallel simulators:** the policy is stateless between requests, so one replica can serve several simulator workers: `--concurrency K --replicas 1` (each worker runs its own Isaac Sim process), or omit both flags to let RoboScope Kit autotune them.
-- **Other checkpoints and config overrides:** the QwenGR00T and QwenPI_v3 checkpoints share the QwenOFT observation/action contract; pass repeatable `--config-override key=value` inside `--policy` for config overrides (for example a local `framework.qwenvl.base_vlm` path).
+- **Config overrides:** pass repeatable `--config-override key=value` inside `--policy` (for example a local `framework.qwenvl.base_vlm` path). Only the QwenOFT checkpoint has been evaluated with this workflow so far.
 
 Results, per-episode records (success and RoboDojo's partial score), and logs are written under `./roboscope-runs/robodojo-<suite>-<timestamp>/` (pass `--output-dir results/<run_name>` to store them inside the git-ignored `results/` directory).
 
