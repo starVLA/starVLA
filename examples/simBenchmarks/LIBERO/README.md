@@ -1,12 +1,14 @@
 # 🚀 LIBERO Evaluation
 
-This document provides instructions for reproducing our **experimental results** with LIBERO.  
-The evaluation process consists of two main parts:  
+This document provides instructions for reproducing our **experimental results** with LIBERO.
+By default, LIBERO evaluation uses [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.1`). It installs the pinned LIBERO runtime in one command and evaluates StarVLA checkpoints under the same LIBERO protocol and preprocessing as the legacy WebSocket path.
 
-1. Setting up the `LIBERO` environment and dependencies.  
-2. Running the evaluation by launching services in both `starVLA` and `LIBERO` environments.  
+The evaluation workflow consists of two steps:
 
-We have verified that this workflow runs successfully on both **NVIDIA A100** and **RTX 4090** GPUs.  
+1. Install `roboscope-kit` and build the LIBERO runtime into `./libero` once (`roboscope build libero ./libero`).
+2. Run evaluation with a single command (`roboscope eval libero ...` or `eval_libero_roboscope.sh`), defaulting to `K1/G1` (`--concurrency 1 --replicas 1`, autotune off).
+
+Verified on **NVIDIA RTX 4090** GPUs (Linux x86_64 with `conda` or `micromamba`).
 
 > 💡 **AMD GPU Support:** Community members have verified that starVLA also works on **AMD Instinct MI300X** GPUs with ROCm 6.4 — with zero source code changes. The only modification needed is setting `--framework.qwenvl.attn_implementation sdpa`. For a detailed setup guide and benchmark results, see [Issue #254](https://github.com/starVLA/starVLA/issues/254).
 
@@ -44,36 +46,57 @@ scores are averaged over 500 trials for each task suite (10 tasks × 50 episodes
 
 ## 📦 1. Environment Setup
 
-To set up the environment, please first follow the official [LIBERO repository](https://github.com/Lifelong-Robot-Learning/LIBERO) to install the base `LIBERO` environment.  
-
-⚠️ **Common issue:** LIBERO defaults to Python 3.8, but the syntax updates between 3.8 and 3.10 are substantial. **We verified that using Python 3.10 avoids many issues**. 
-
-
-Afterwards, inside the `LIBERO` environment, install the following dependencies:  
+`roboscope-kit` requires **Python 3.11+** (Linux x86_64 with `conda` or `micromamba`). Because StarVLA's default environment uses Python 3.10, install `roboscope-kit` in a lightweight Python 3.12 environment and build the LIBERO runtime into `./libero` from the StarVLA repository root:
 
 ```bash
-pip install tyro matplotlib mediapy websockets msgpack
-pip install numpy==1.24.4 mujoco==3.2.3
+conda create -n roboscope python=3.12 -y
+conda activate roboscope
+pip install roboscope-kit
+roboscope build libero ./libero
 ```
+
+- **Split-environment execution:** `roboscope eval` automatically injects `roboscope_kit` onto `--policy`'s `PYTHONPATH`, so your Python 3.10 `starVLA` environment does **not** need `roboscope-kit` installed — only `msgpack` (already pulled in by `deepspeed` in `requirements.txt`; run `pip install msgpack` inside `starVLA` if missing).
+- **Single-environment option (Python 3.11+):** If your `starVLA` environment already uses Python 3.11+, run `pip install roboscope-kit` and `roboscope build libero ./libero` directly inside `starVLA`, and omit `/path/to/starVLA/bin/python` / `STARVLA_PYTHON` in the commands below.
+- **Runtime directory & Git cleanliness:** `roboscope build libero ./libero` builds the pinned LIBERO checkout, Python 3.10 simulator environment, and `benchmark-manifest.json` into `./libero`, writes a `*` `.gitignore` inside `./libero` so `git status` stays clean, and registers it for `roboscope eval`. Omit `./libero` (`roboscope build libero`) to share one runtime under `~/.roboscope/benchmarks/libero`, or re-run the same command to resume an interrupted build.
 
 ---
 
 ## 🚀 2. Evaluation Workflow
 
-The evaluation should be run **from the repository root** using **two separate terminals**, one for each environment:  
+Run the evaluation **from the StarVLA repository root** (omit `/path/to/starVLA/bin/python` or `STARVLA_PYTHON` if `roboscope-kit` is installed inside the same Python 3.11+ `starVLA` environment).
 
-- **starVLA environment**: runs the inference server.  
-- **LIBERO environment**: runs the simulation.  
+### Default: Single-command evaluation with RoboScope Kit
 
-### Step 1. Start the server (starVLA environment)
-
-In the first terminal, activate the `starVLA` conda environment and run:  
+Evaluate all four standard LIBERO suites (`libero_spatial`, `libero_object`, `libero_goal`, `libero_10`) at the default `K1/G1` setting (autotune off):
 
 ```bash
-bash examples/simBenchmarks/LIBERO/eval_files/run_policy_server.sh
+roboscope eval libero \
+  --runtime ./libero \
+  --concurrency 1 --replicas 1 \
+  --checkpoint playground/Pretrained_models/StarVLA/Qwen3-VL-OFT-LIBERO-4in1/checkpoints/steps_50000_pytorch_model.pt \
+  --policy "/path/to/starVLA/bin/python examples/simBenchmarks/LIBERO/eval_files/roboscope_libero_policy.py"
 ```
 
-⚠️ **Note:** Please ensure that you specify the correct checkpoint path in `examples/simBenchmarks/LIBERO/eval_files/run_policy_server.sh`  
+Common options:
+- **Specific suites, tasks, or episode count:** append suite names after `libero` (e.g., `roboscope eval libero libero_goal`) and/or pass `--tasks 0,1 --episodes 10`.
+- **Quick smoke test:** replace `--concurrency 1 --replicas 1` with `--quick-test` (`--quick-test` fixes `K1/G1` and cannot be combined with `--concurrency`/`--replicas`).
+- **Config overrides:** pass repeatable `--config-override KEY=VALUE` inside `--policy` to override the checkpoint config, for example `--config-override framework.qwenvl.base_vlm=/path/to/Qwen3-VL-4B-Instruct` when the base VLM is not under the repository root.
+- **Higher throughput / autotune:** omit `--concurrency 1 --replicas 1` to let RoboScope Kit autotune workers and replicas, or set explicit `--concurrency K --replicas G` (optionally with `--cuda-mps`).
+
+### Wrapper entrypoint: `eval_libero_roboscope.sh`
+
+`eval_libero_roboscope.sh` wraps `roboscope eval libero` at default `K1/G1`, auto-detects `./libero` (falling back to `~/.roboscope`), forwards extra flags (including `--quick-test`, `--concurrency`, `--replicas`, `--cuda-mps`), and leaves `eval_libero.sh` untouched:
+
+```bash
+STARVLA_PYTHON=/path/to/starVLA/bin/python \
+CKPT=playground/Pretrained_models/StarVLA/Qwen3-VL-OFT-LIBERO-4in1/checkpoints/steps_50000_pytorch_model.pt \
+TASK_SUITE_NAME=libero_goal \
+bash examples/simBenchmarks/LIBERO/eval_files/eval_libero_roboscope.sh
+```
+
+Environment variables: `CKPT` (required), `STARVLA_PYTHON`, `TASK_SUITE_NAME`, `NUM_TRIALS_PER_TASK`, `UNNORM_KEY`, `CONFIG_OVERRIDE` (space-separated `KEY=VALUE` config overrides), `USE_BF16=0`, `USE_CANONICAL_FORWARD`, `RUNTIME`, `OUTPUT_DIR`, `AUTOTUNE=1`.
+
+Results, per-episode outcomes, and logs are written under `./roboscope-runs/<benchmark>-<suite>-<timestamp>/` (automatically git-ignored with a `*` `.gitignore` by `roboscope-kit>=0.12.1`, or pass `--output-dir` / `OUTPUT_DIR`). RoboScope Kit disables per-episode replay video encoding by default for speed.
 
 ### Released Qwen3-PI LIBERO checkpoint compatibility
 
@@ -83,30 +106,52 @@ trained with historical LayerwiseFM semantics, so evaluate that checkpoint with
 the compatibility override below:
 
 ```bash
+STARVLA_PYTHON=/path/to/starVLA/bin/python \
 CKPT=/path/to/StarVLA/Qwen3-VL-PI-LIBERO-4in1/checkpoints/steps_100000_pytorch_model.pt \
 USE_CANONICAL_FORWARD=false \
-bash examples/simBenchmarks/LIBERO/eval_files/run_policy_server.sh
+bash examples/simBenchmarks/LIBERO/eval_files/eval_libero_roboscope.sh
 ```
 
-When `USE_CANONICAL_FORWARD` is unset, the server keeps the canonical default.
-Do not edit the checkpoint `config.yaml`; use the launcher override instead.
-The released checkpoint config uses 4 inference steps.
-
-
----
-
-### Step 2. Start the simulation (LIBERO environment)
-
-In the second terminal, activate the `LIBERO` conda environment and run:  
+Or directly via `roboscope eval`:
 
 ```bash
-bash examples/simBenchmarks/LIBERO/eval_files/eval_libero.sh
+roboscope eval libero \
+  --runtime ./libero \
+  --concurrency 1 --replicas 1 \
+  --checkpoint /path/to/StarVLA/Qwen3-VL-PI-LIBERO-4in1/checkpoints/steps_100000_pytorch_model.pt \
+  --policy "/path/to/starVLA/bin/python examples/simBenchmarks/LIBERO/eval_files/roboscope_libero_policy.py --config-override framework.action_model.diffusion_model_cfg.use_canonical_forward=false"
 ```
-⚠️ **Note:** Please ensure that you specify the correct checkpoint path in `eval_libero.sh` to load action unnormalization stats. 
 
-Also ensure the environment variables at the top of `eval_libero.sh` are correctly set.
+When `USE_CANONICAL_FORWARD` is unset, the policy keeps the canonical default.
+Do not edit the checkpoint `config.yaml`; use the override instead.
+The released checkpoint config uses 4 inference steps.
 
-Finally, each result will also save a video for visualization, as shown below:
+<details>
+<summary><b>WebSocket evaluation (original two-terminal workflow)</b></summary>
+
+The original two-terminal WebSocket scripts (`run_policy_server.sh`, `eval_libero.sh`, `install_libero.sh`) remain untouched if you prefer a manual LIBERO checkout:
+
+1. Follow the official [LIBERO repository](https://github.com/Lifelong-Robot-Learning/LIBERO) to install the base `LIBERO` environment (Python 3.10 recommended), then install:
+   ```bash
+   pip install tyro matplotlib mediapy websockets msgpack
+   pip install numpy==1.24.4 mujoco==3.2.3
+   ```
+2. Terminal 1 (`starVLA` environment, from repo root):
+   ```bash
+   STARVLA_DIR="$PWD" \
+   CKPT=/path/to/checkpoints/steps_50000_pytorch_model.pt \
+   bash examples/simBenchmarks/LIBERO/eval_files/run_policy_server.sh
+   ```
+3. Terminal 2 (`LIBERO` environment, from repo root):
+   ```bash
+   STARVLA_DIR="$PWD" \
+   LIBERO_HOME=/path/to/LIBERO \
+   CKPT=/path/to/checkpoints/steps_50000_pytorch_model.pt \
+   TASK_SUITE_NAME=libero_goal \
+   bash examples/simBenchmarks/LIBERO/eval_files/eval_libero.sh
+   ```
+
+</details>
 
 ![Example](example.gif)
 
