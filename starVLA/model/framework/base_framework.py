@@ -256,6 +256,7 @@ class baseframework(PreTrainedModel):
         cls,
         pretrained_checkpoint: str,
         config_overrides: Sequence[str] | None = None,
+        merge_lora: bool | None = None,
         **kwargs,
     ) -> None:
         """
@@ -265,13 +266,16 @@ class baseframework(PreTrainedModel):
             1. Resolve checkpoint path
             2. Load config + dataset normalization statistics
             3. Build model with loaded config
-            4. Load state_dict strictly (reports missing/unexpected keys)
+            4. Load state_dict strictly (or restore a joint VLM LoRA checkpoint)
             5. Attach normalization stats for later un-normalization
 
         Args:
-            pretrained_checkpoint: Path to .pt file inside run/checkpoints directory.
+            pretrained_checkpoint: Path to .pt/.safetensors file or a joint LoRA
+                checkpoint directory inside the run directory.
             config_overrides: Optional OmegaConf dotlist overrides applied after the
                 checkpoint config and before model construction.
+            merge_lora: Optional bool. When True (or when ``framework.vlm.lora.merge_on_load``
+                is True), merge LoRA adapters into the base VLM weights for inference.
             **kwargs: Extra constructor overrides passed to subclass.
 
         Returns:
@@ -281,6 +285,14 @@ class baseframework(PreTrainedModel):
             RuntimeError: If state_dict key mismatch occurs under strict=True.
             FileNotFoundError: If underlying files are missing (surfaced earlier).
         """
+        from starVLA.training.trainer_utils.lora_utils import (
+            apply_vlm_lora,
+            get_vlm_lora_config,
+            is_lora_checkpoint_dir,
+            load_lora_checkpoint,
+            merge_vlm_lora,
+        )
+
         pretrained_checkpoint = Path(pretrained_checkpoint)
         model_config, norm_stats = read_mode_config(pretrained_checkpoint)  # read config and norm_stats
         model_config = merge_config_overrides(model_config, config_overrides)
@@ -292,6 +304,22 @@ class baseframework(PreTrainedModel):
         FrameworkModel = build_framework(cfg=model_config)
         # set for action un-norm
         FrameworkModel.norm_stats = norm_stats
+
+        lora_cfg = get_vlm_lora_config(model_config)
+        should_merge = lora_cfg.merge_on_load if merge_lora is None else bool(merge_lora)
+
+        if is_lora_checkpoint_dir(pretrained_checkpoint):
+            FrameworkModel = load_lora_checkpoint(
+                FrameworkModel,
+                pretrained_checkpoint,
+                merge_lora=should_merge,
+                is_trainable=False,
+            )
+            return FrameworkModel
+
+        if lora_cfg.enabled:
+            FrameworkModel = apply_vlm_lora(FrameworkModel, model_config)
+
         # Load from Checkpoint (Custom --> should load both *projector* and *llm* weights)
         if pretrained_checkpoint.suffix == ".safetensors":
             from safetensors.torch import load_file
@@ -315,6 +343,9 @@ class baseframework(PreTrainedModel):
                 logger.warning(f"Unexpected keys in state_dict: {unexpected_keys}")
 
             raise e
+
+        if lora_cfg.enabled and should_merge:
+            FrameworkModel = merge_vlm_lora(FrameworkModel, target_attr=lora_cfg.target_attr)
 
         # **ensure model is on GPU**
         FrameworkModel = FrameworkModel

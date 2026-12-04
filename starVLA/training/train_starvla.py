@@ -45,6 +45,12 @@ from starVLA.dataloader import build_dataloader
 from starVLA.model.framework.base_framework import build_framework
 from starVLA.model.framework.share_tools import apply_config_compat
 from starVLA.training.trainer_utils.config_tracker import AccessTrackedConfig, wrap_config
+from starVLA.training.trainer_utils.lora_utils import (
+    apply_vlm_lora,
+    get_vlm_lora_config,
+    is_lora_checkpoint_dir,
+    save_lora_checkpoint,
+)
 from starVLA.training.trainer_utils.trainer_tools import TrainerUtils, build_param_lr_groups, setup_optimizer_and_scheduler, normalize_dotlist_args
 
 deepspeed_plugin = None if os.environ.get("STARVLA_DISABLE_DEEPSPEED") == "1" else DeepSpeedPlugin()
@@ -249,11 +255,18 @@ class VLATrainer(TrainerUtils):
             self.completed_steps = 0
 
         if pretrained_checkpoint:
-            reload_modules = getattr(self.config.trainer, "reload_modules", None)
-            self.model = self.load_pretrained_backbones(self.model, pretrained_checkpoint, reload_modules=reload_modules)
-            self.completed_steps = 0
-            self.resume_from_checkpoint = pretrained_checkpoint
-            logger.info(f"Loaded pretrained checkpoint: {pretrained_checkpoint}, steps: {self.completed_steps}")
+            if getattr(self.model, "_preloaded_base_checkpoint", False):
+                self.completed_steps = 0
+                self.resume_from_checkpoint = pretrained_checkpoint
+                logger.info(f"Pretrained checkpoint already loaded before LoRA wrap: {pretrained_checkpoint}")
+            else:
+                reload_modules = getattr(self.config.trainer, "reload_modules", None)
+                self.model = self.load_pretrained_backbones(
+                    self.model, pretrained_checkpoint, reload_modules=reload_modules
+                )
+                self.completed_steps = 0
+                self.resume_from_checkpoint = pretrained_checkpoint
+                logger.info(f"Loaded pretrained checkpoint: {pretrained_checkpoint}, steps: {self.completed_steps}")
         else:
             logger.info("No pretrained checkpoint provided. Starting training from scratch.")
             self.completed_steps = 0
@@ -280,19 +293,33 @@ class VLATrainer(TrainerUtils):
             checkpoint_path = os.path.join(self.checkpoint_dir, f"steps_{self.completed_steps}")
 
             state_dict = _get_state_dict(self.accelerator, self.model)
-            if save_format == "safetensors":
+            lora_cfg = get_vlm_lora_config(self.config)
+            if lora_cfg.enabled and lora_cfg.save_adapter_only:
+                lora_dir = checkpoint_path + "_lora"
+                save_lora_checkpoint(
+                    model=_unwrap_model(self.accelerator, self.model),
+                    state_dict=state_dict,
+                    save_dir=lora_dir,
+                    cfg=self.config,
+                    save_format=save_format,
+                    step=self.completed_steps,
+                )
+                saved_location = lora_dir
+            elif save_format == "safetensors":
                 from safetensors.torch import save_file
 
                 save_file(state_dict, checkpoint_path + "_model.safetensors")
+                saved_location = checkpoint_path + "_model.safetensors"
             elif save_format == "pt":
                 torch.save(state_dict, checkpoint_path + "_pytorch_model.pt")
+                saved_location = checkpoint_path + "_pytorch_model.pt"
             else:
                 raise ValueError(f"Unsupported save_format `{save_format}`. Expected `pt` or `safetensors`.")
 
             summary_data = {"steps": self.completed_steps}
             with open(os.path.join(self.config.output_dir, "summary.jsonl"), "a") as f:
                 f.write(json.dumps(summary_data) + "\n")
-            self.accelerator.print(f"✅ Checkpoint saved at {checkpoint_path}")
+            self.accelerator.print(f"✅ Checkpoint saved at {saved_location}")
 
             if isinstance(self.config, AccessTrackedConfig):
                 logger.info("📊 Saving accessed configuration...")
@@ -447,7 +474,17 @@ class VLATrainer(TrainerUtils):
             final_checkpoint = os.path.join(self.config.output_dir, "final_model")
             os.makedirs(final_checkpoint, exist_ok=True)
             state_dict = _get_state_dict(self.accelerator, self.model)
-            if save_format == "safetensors":
+            lora_cfg = get_vlm_lora_config(self.config)
+            if lora_cfg.enabled and lora_cfg.save_adapter_only:
+                save_lora_checkpoint(
+                    model=_unwrap_model(self.accelerator, self.model),
+                    state_dict=state_dict,
+                    save_dir=final_checkpoint,
+                    cfg=self.config,
+                    save_format=save_format,
+                    step=self.completed_steps,
+                )
+            elif save_format == "safetensors":
                 from safetensors.torch import save_file
 
                 save_file(state_dict, os.path.join(final_checkpoint, "model.safetensors"))
@@ -466,6 +503,27 @@ class VLATrainer(TrainerUtils):
         self.accelerator.wait_for_everyone()
 
 
+def _prepare_vlm_lora_before_optimizer(vla, cfg):
+    """Apply opt-in VLM LoRA before optimizer creation.
+
+    When starting fresh LoRA fine-tuning from a non-LoRA pretrained checkpoint,
+    load those base weights before wrapping the VLM with PEFT so parameter keys
+    match the unwrapped backbone.
+    """
+    lora_cfg = get_vlm_lora_config(cfg)
+    if not lora_cfg.enabled:
+        return vla
+
+    is_resume = getattr(cfg.trainer, "is_resume", False)
+    pretrained_checkpoint = getattr(cfg.trainer, "pretrained_checkpoint", None)
+    if not is_resume and pretrained_checkpoint and not is_lora_checkpoint_dir(pretrained_checkpoint):
+        reload_modules = getattr(cfg.trainer, "reload_modules", None)
+        vla = TrainerUtils.load_pretrained_backbones(vla, pretrained_checkpoint, reload_modules=reload_modules)
+        vla._preloaded_base_checkpoint = True
+
+    return apply_vlm_lora(vla, cfg)
+
+
 def main(cfg) -> None:
     logger.info("VLA Training :: Warming Up")
 
@@ -474,6 +532,7 @@ def main(cfg) -> None:
 
     output_dir = setup_directories(cfg=cfg)
     vla = build_framework(cfg)
+    vla = _prepare_vlm_lora_before_optimizer(vla, cfg)
     vla_train_dataloader = prepare_data(cfg=cfg, accelerator=accelerator, output_dir=output_dir)
     optimizer, lr_scheduler = setup_optimizer_and_scheduler(model=vla, cfg=cfg)
 
