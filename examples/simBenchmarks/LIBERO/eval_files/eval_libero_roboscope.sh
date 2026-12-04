@@ -33,6 +33,8 @@ if [[ -n "${USE_CANONICAL_FORWARD:-}" ]]; then
   fi
   policy_args+=(--config-override "framework.action_model.diffusion_model_cfg.use_canonical_forward=${USE_CANONICAL_FORWARD}")
 fi
+# CONFIG_OVERRIDE: space-separated KEY=VALUE OmegaConf overrides applied to the checkpoint config.
+for override in ${CONFIG_OVERRIDE:-}; do policy_args+=(--config-override "${override}"); done
 printf -v policy_cmd '%q ' "${policy_args[@]}"
 
 cmd=("${ROBOSCOPE_BIN}" eval libero)

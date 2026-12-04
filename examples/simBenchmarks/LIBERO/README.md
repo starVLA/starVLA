@@ -80,6 +80,7 @@ roboscope eval libero \
 Common options:
 - **Specific suites, tasks, or episode count:** append suite names after `libero` (e.g., `roboscope eval libero libero_goal`) and/or pass `--tasks 0,1 --episodes 10`.
 - **Quick smoke test:** replace `--concurrency 1 --replicas 1` with `--quick-test` (`--quick-test` fixes `K1/G1` and cannot be combined with `--concurrency`/`--replicas`).
+- **Config overrides:** pass repeatable `--config-override KEY=VALUE` inside `--policy` to override the checkpoint config, for example `--config-override framework.qwenvl.base_vlm=/path/to/Qwen3-VL-4B-Instruct` when the base VLM is not under the repository root.
 - **Higher throughput / autotune:** omit `--concurrency 1 --replicas 1` to let RoboScope Kit autotune workers and replicas, or set explicit `--concurrency K --replicas G` (optionally with `--cuda-mps`).
 
 ### Wrapper entrypoint: `eval_libero_roboscope.sh`
@@ -93,7 +94,7 @@ TASK_SUITE_NAME=libero_goal \
 bash examples/simBenchmarks/LIBERO/eval_files/eval_libero_roboscope.sh
 ```
 
-Environment variables: `CKPT` (required), `STARVLA_PYTHON`, `TASK_SUITE_NAME`, `NUM_TRIALS_PER_TASK`, `UNNORM_KEY`, `USE_BF16=0`, `USE_CANONICAL_FORWARD`, `RUNTIME`, `OUTPUT_DIR`, `AUTOTUNE=1`.
+Environment variables: `CKPT` (required), `STARVLA_PYTHON`, `TASK_SUITE_NAME`, `NUM_TRIALS_PER_TASK`, `UNNORM_KEY`, `CONFIG_OVERRIDE` (space-separated `KEY=VALUE` config overrides), `USE_BF16=0`, `USE_CANONICAL_FORWARD`, `RUNTIME`, `OUTPUT_DIR`, `AUTOTUNE=1`.
 
 Results, per-episode outcomes, and logs are written under `./roboscope-runs/<benchmark>-<suite>-<timestamp>/` (automatically git-ignored with a `*` `.gitignore` by `roboscope-kit>=0.12.1`, or pass `--output-dir` / `OUTPUT_DIR`). RoboScope Kit disables per-episode replay video encoding by default for speed.
 

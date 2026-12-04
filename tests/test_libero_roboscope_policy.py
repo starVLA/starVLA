@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -250,6 +251,26 @@ class LiberoEvalLauncherTest(unittest.TestCase):
                 got = output.read_text().splitlines()
                 self.assertNotIn("--concurrency", got)
                 self.assertNotIn("--replicas", got)
+
+            # CONFIG_OVERRIDE forwards space-separated KEY=VALUE overrides alongside USE_CANONICAL_FORWARD.
+            override_env = {**env, "CONFIG_OVERRIDE": "framework.qwenvl.base_vlm=/models/qwen a.b=1"}
+            res_override = subprocess.run(
+                ["bash", str(script)], cwd=repo_root, env=override_env, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(res_override.returncode, 0, msg=res_override.stderr)
+            argv_override = output.read_text().splitlines()
+            policy_words = shlex.split(argv_override[argv_override.index("--policy") + 1])
+            self.assertEqual(
+                policy_words[-6:],
+                [
+                    "--config-override",
+                    "framework.action_model.diffusion_model_cfg.use_canonical_forward=false",
+                    "--config-override",
+                    "framework.qwenvl.base_vlm=/models/qwen",
+                    "--config-override",
+                    "a.b=1",
+                ],
+            )
 
     def test_launcher_detects_local_runtime_without_changing_cwd(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
