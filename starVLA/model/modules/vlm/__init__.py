@@ -1,4 +1,5 @@
 import importlib
+import weakref
 
 from starVLA.training.trainer_utils import initialize_overwatch
 
@@ -15,7 +16,9 @@ BACKBONE_SPEEDUPS = (
     "starVLA.dataloader.worker_prep:prepare_inputs_in_workers",
     "starVLA.dataloader.worker_prep:prepare_videos_in_workers",
 )
-_sped_up = set()  # ids of the Hugging Face models that went through apply_backbone_speedups
+# the Hugging Face models that went through apply_backbone_speedups, held weakly (not their ids: an id is reused once a
+# model is collected, and a new model at that address would be taken for the old one and left without speedups)
+_sped_up = weakref.WeakSet()
 
 
 def run_speedups(target, speedups):
@@ -43,7 +46,10 @@ class InnerBackbone:
 
 def apply_backbone_speedups(vlm):
     """BACKBONE_SPEEDUPS for a backbone interface (anything whose `.model` is the Hugging Face model). Returns `vlm`."""
-    _sped_up.add(id(getattr(vlm, "model", vlm)))
+    try:
+        _sped_up.add(getattr(vlm, "model", vlm))
+    except TypeError:  # not weak-referenceable: a framework may apply the (idempotent) speedups once more
+        pass
     run_speedups(vlm, BACKBONE_SPEEDUPS)
     return vlm
 

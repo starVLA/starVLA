@@ -50,6 +50,17 @@ apply, so there is nothing to configure and nothing to add when writing a new wr
 
 A framework that edits the prompt before calling `build_qwenvl_inputs` registers the edit with `@prompt` in
 `starVLA/dataloader/worker_prep.py`; without it the inputs are simply built in the training process as before.
+
+Where a speedup cannot be shown to give upstream's result, it steps aside for that call and runs the upstream code
+(a warning says so once):
+- `batch_vision_attention`: while the vision blocks use gradient checkpointing (transformers' flag, also when it is
+  set after the model was built, or any non-reentrant checkpoint around them), and while the vision attention has
+  dropout in training. Its bitwise probe is repeated when the SDPA kernel settings change (enabled backends,
+  deterministic algorithms).
+- Only models built by `get_vlm_model` (or a framework's own backbone) are sped up; another model of the same class
+  in the process runs the upstream vision code. The position tables follow the model: a dtype round trip of the
+  rotary buffer, or a changed window / patch / merge size, rebuilds them.
+- Copies: a deep or shallow copy of an interface or framework runs on itself, and the model stays picklable.
 Tests: `tests/test_speedups.py`, `tests/test_speedups_frameworks.py`.
 
 ## Relationship with World Model

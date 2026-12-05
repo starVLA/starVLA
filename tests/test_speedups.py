@@ -878,6 +878,204 @@ def test_speedup_lists():
         assert callable(getattr(importlib.import_module(module), name)), speedup
 
 
+# ---- review round 3: cases where the speedups must decline or follow the model, each one failing before its fix ----
+
+
+def _sped_up(family):
+    """A tiny backbone with the backbone speedups applied, as get_vlm_model applies them."""
+    from starVLA.model.modules import vlm
+
+    model = _tiny(family).train()
+    vlm.run_speedups(SimpleNamespace(model=model), [f"starVLA.model.modules.vlm.monkey_patch:{p}" for p in BACKBONE_PATHS])
+    return model
+
+
+def _step(model, inputs):
+    model.zero_grad()
+    hidden = model(**inputs, output_hidden_states=True, use_cache=False).hidden_states[-1]
+    hidden.square().mean().backward()
+    return hidden.detach(), {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+
+
+def _same(a, b):
+    return torch.equal(a[0], b[0]) and a[1].keys() == b[1].keys() and all(torch.equal(a[1][k], b[1][k]) for k in a[1])
+
+
+def _round3_checkpointing():
+    """Gradient checkpointing of the vision blocks (transformers' flag, set before or after the speedups, or a torch
+    checkpoint around each block): the batched vision attention declines, gradients as upstream. It raised
+    CheckpointError: the recomputation in the backward did not see the batched layout."""
+    import copy
+    import functools
+
+    import torch.utils.checkpoint
+
+    for order in ("before", "after", "manual"):
+        torch.manual_seed(0)
+        model = _tiny("qwen3").train()
+        inputs = _inputs(model, [(4, 4)] * 4)
+        reference = copy.deepcopy(model)
+        if order != "manual":
+            reference.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        if order == "before":
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        from starVLA.model.modules.vlm import monkey_patch
+
+        assert monkey_patch.batch_vision_attention(SimpleNamespace(model=model))
+        if order == "after":
+            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        if order == "manual":
+            for block in model.model.visual.blocks:
+                block.forward = functools.partial(torch.utils.checkpoint.checkpoint, type(block).forward.__get__(block),
+                                                  use_reentrant=False)
+        assert _same(_step(model, inputs), _step(reference, inputs)), order
+
+
+def _round3_models_and_tables():
+    """Several models in one process, and caches that follow their model: a model that did not go through
+    get_vlm_model runs upstream's vision code; rotary tables follow a dtype round trip of the model; window tables and
+    layouts follow a changed window size; a decision of the bitwise probe follows the SDPA kernel settings; with vision
+    attention dropout in training the attention keeps one call per image. Before: the other model was batched too
+    (8 -> 2 calls), the old rotary table and window index were reused (hidden states 9.7e-8 / 0.073 apart), and the
+    probe key had neither kernel settings nor dropout."""
+    import copy
+
+    from starVLA.model.modules.vlm import monkey_patch
+
+    plain = _tiny("qwen3")
+    calls = _vision_attention_calls(plain, _inputs(plain, [(4, 4)] * 4))
+    sped_up = _sped_up("qwen3")
+    assert _vision_attention_calls(plain, _inputs(plain, [(4, 4)] * 4)) == calls  # the other model: upstream
+
+    reference = copy.deepcopy(_tiny("qwen3").train())
+    inputs = _inputs(sped_up, [(4, 4)] * 4)
+    _step(sped_up, inputs)  # tables cached in fp32
+    for model in (sped_up, reference):
+        model.bfloat16().float()
+    assert _same(_step(sped_up, inputs), _step(reference, inputs)), "rotary table of the fp32 buffer reused"
+
+    model = _sped_up("qwen2_5")
+    torch.manual_seed(0)
+    reference = _tiny("qwen2_5").train()
+    inputs = _inputs(model, [(8, 8)] * 4)
+    _step(model, inputs)
+    for m in (model, reference):
+        m.model.visual.window_size *= 2
+    assert _same(_step(model, inputs), _step(reference, inputs)), "window index of the old window size reused"
+
+    monkey_patch.decisions.clear()
+    with torch.enable_grad():
+        monkey_patch._bitwise((4, 16), 4, 8, torch.float32, torch.device("cpu"))
+        torch.use_deterministic_algorithms(True)
+        try:
+            monkey_patch._bitwise((4, 16), 4, 8, torch.float32, torch.device("cpu"))
+        finally:
+            torch.use_deterministic_algorithms(False)
+    assert len(monkey_patch.decisions) == 2, monkey_patch.decisions
+
+    model = _sped_up("qwen3")
+    for block in model.model.visual.blocks:
+        block.attn.attention_dropout = 0.2
+    assert _vision_attention_calls(model.train(), _inputs(model, [(4, 4)] * 4)) == calls
+
+
+def _round3_registry_and_copies():
+    """The registry of sped-up backbones holds the models, not their ids (a framework's own backbone at a reused
+    address was skipped); a shallow copy of a framework whose method worker_prep replaced calls the copy's method
+    (it called the original's); the workers' position ids are not given to input_ids whose values were replaced
+    through `.data` (they were: same object, same version)."""
+    import copy
+    import gc
+
+    from starVLA.dataloader import worker_prep
+    from starVLA.model.framework import base_framework
+    from starVLA.model.modules import vlm
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lm_head = torch.nn.Linear(2, 2)
+
+    seen = _RECORDED
+    vlm.BACKBONE_SPEEDUPS, speedups = (f"{__name__}:_record",), vlm.BACKBONE_SPEEDUPS
+    try:
+        addresses, reused = set(), None
+        for _ in range(12):  # until a new model lands at an address of a collected one
+            old = [Model() for _ in range(256)]
+            addresses |= {id(m) for m in old}
+            for m in old:
+                vlm.apply_backbone_speedups(SimpleNamespace(model=m))
+            del m, old
+            gc.collect()
+            kept = []
+            for _ in range(2048):
+                candidate = Model()
+                if id(candidate) in addresses:
+                    reused = candidate
+                    break
+                kept.append(candidate)
+            del kept
+            if reused is not None:
+                break
+        assert reused is not None, "no address was reused (the check needs one)"
+        seen.clear()
+        framework_speedups, base_framework.FRAMEWORK_SPEEDUPS = base_framework.FRAMEWORK_SPEEDUPS, ()
+        try:
+            base_framework._apply_framework_speedups(SimpleNamespace(model=SimpleNamespace(vlm=reused)))
+        finally:
+            base_framework.FRAMEWORK_SPEEDUPS = framework_speedups
+        assert id(reused) in seen, "a framework's own backbone was taken for a collected one"
+    finally:
+        vlm.BACKBONE_SPEEDUPS = speedups
+
+    class Framework(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale = 1
+
+        def _prepare_examples(self, examples, include_actions):
+            return self.scale
+
+    framework = Framework()
+    signature = inspect.signature(framework._prepare_examples)
+    worker_prep._set_on_instance(framework, "_prepare_examples", worker_prep._PrepareExamples(framework, key=None))
+    assert inspect.signature(framework._prepare_examples) == signature
+    twin = copy.copy(framework)
+    twin.scale = 3
+    assert twin._prepare_examples([], True) == 3 and framework._prepare_examples([], True) == 1
+
+    ids, mask = torch.tensor([[1, 2, 3]]), torch.ones(1, 3, dtype=torch.long)
+    worker_prep._attach_position_ids({"input_ids": ids, "attention_mask": mask}, torch.arange(3)[None, None].expand(3, 1, 3))
+    call = dict(input_ids=ids, attention_mask=mask, image_grid_thw=None)
+    assert worker_prep._give_position_ids(None, (), call) is not None  # unchanged: the workers' position ids
+    ids.data = torch.tensor([[7, 8, 9]])
+    assert worker_prep._give_position_ids(None, (), call) is None
+
+
+_RECORDED = []  # ids of the backbones the stand-in speedup below was applied to
+
+
+def _record(target):
+    _RECORDED.append(id(getattr(target, "model", target)))
+    return True
+
+
+ROUND3 = {"round3_checkpointing": _round3_checkpointing, "round3_models_and_tables": _round3_models_and_tables,
+          "round3_registry_and_copies": _round3_registry_and_copies}
+
+
+def test_round3_checkpointing():
+    _in_subprocess("round3_checkpointing")
+
+
+def test_round3_models_and_tables():
+    _in_subprocess("round3_models_and_tables")
+
+
+def test_round3_registry_and_copies():
+    _in_subprocess("round3_registry_and_copies")
+
+
 def _in_subprocess(family):
     # the vision patches are installed on transformers classes for the life of the process: one process per family
     result = subprocess.run([sys.executable, __file__, family], capture_output=True, text=True)
@@ -927,6 +1125,9 @@ if __name__ == "__main__":
             _check("qwen3_5")
         elif sys.argv[1] == "flash":
             _check_flash_attention()
+        elif sys.argv[1] in ROUND3:
+            ROUND3[sys.argv[1]]()
+            print(f"ok {sys.argv[1]}")
         else:
             _check(sys.argv[1])
     else:
@@ -939,3 +1140,6 @@ if __name__ == "__main__":
         test_worker_prep()
         test_worker_prep_framework()
         test_video_prep()
+        test_round3_checkpointing()
+        test_round3_models_and_tables()
+        test_round3_registry_and_copies()

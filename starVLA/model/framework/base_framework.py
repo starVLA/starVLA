@@ -131,7 +131,7 @@ def _apply_framework_speedups(framework):
 
     # a framework that builds its backbone itself instead of with get_vlm_model (MiniCPM-RobotManip: `model.vlm`)
     inner = getattr(getattr(framework, "model", None), "vlm", None)
-    if callable(getattr(inner, "parameters", None)) and id(inner) not in vlm._sped_up:
+    if callable(getattr(inner, "parameters", None)) and inner not in vlm._sped_up:
         vlm.apply_backbone_speedups(vlm.InnerBackbone(inner))
     vlm.run_speedups(framework, FRAMEWORK_SPEEDUPS)
     return framework

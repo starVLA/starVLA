@@ -461,8 +461,13 @@ def prepare_framework_inputs_in_workers(framework):
 
 
 def _versions(*tensors):
-    """In-place modification counters; None for a missing tensor or one made under inference mode (which has none)."""
-    return tuple(None if t is None or t.is_inference() else t._version for t in tensors)
+    """What changes when a tensor's values change: its in-place modification counter (None for a tensor made under
+    inference mode, which has none) and its storage (`.data =` and `set_()` give it other values without counting)."""
+    return tuple(
+        None if t is None else (None if t.is_inference() else t._version, t.data_ptr(), t.storage_offset(),
+                                tuple(t.shape), t.stride())
+        for t in tensors
+    )
 
 
 def _attach_position_ids(inputs, position_ids):
@@ -493,9 +498,48 @@ def _give_position_ids(module, args, kwargs):
     return args, {**kwargs, "position_ids": position_ids}
 
 
+def _rebind(value, old, new):
+    """`value` for `new` (a shallow copy of `old`) if it is one of these replacements holding `old`, or a method
+    bound to `old`."""
+    if isinstance(value, (_BuildInputs, _PrepareExamples)) and value.owner is old:
+        return value.rebound(new)
+    if isinstance(value, types.MethodType) and value.__self__ is old:
+        return types.MethodType(value.__func__, new)
+    return value
+
+
+def _shallow_copy(self):
+    """copy.copy of an interface or framework with a replaced method: the default shallow copy, then each replacement
+    that holds the original gets one that holds the copy (it would call the original's method, with the original's
+    processor and settings, otherwise)."""
+    import copy
+
+    duplicate = copy._reconstruct(self, None, *self.__reduce_ex__(4))
+    for key, value in list(vars(duplicate).items()):
+        rebound = _rebind(value, self, duplicate)
+        if rebound is not value:
+            vars(duplicate)[key] = rebound
+    return duplicate
+
+
+def _set_on_instance(owner, name, replacement):
+    """owner.<name> = replacement, on the instance; shallow copies of the owner's class rebind it (the class gets a
+    __copy__, only when it has none)."""
+    if getattr(type(owner), "__copy__", None) is None:
+        type(owner).__copy__ = _shallow_copy
+    setattr(owner, name, replacement)
+
+
 class _BuildInputs:
     """An interface's `build_qwenvl_inputs` (or a framework's `_build_vlm_inputs`), replaced on the instance: the
     inputs a worker built for exactly this call, or the method it replaces."""
+
+    def rebound(self, owner):
+        import copy
+
+        new = copy.copy(self)
+        new.owner, new.replaced = owner, _rebind(self.replaced, self.owner, owner)
+        return new
 
     def __init__(self, owner, method, key):
         self.owner, self.method, self.key = owner, method, key
@@ -552,7 +596,7 @@ def _install(interface, method):
         logger.info(f"worker_prep: {type(interface).__name__} not supported ({type(error).__name__}: {error})")
         return False
 
-    setattr(interface, method, _BuildInputs(interface, method, builder.key))
+    _set_on_instance(interface, method, _BuildInputs(interface, method, builder.key))
     if builder.rope is not None and _give_position_ids not in interface.model._forward_pre_hooks.values():
         interface.model.register_forward_pre_hook(_give_position_ids, with_kwargs=True)
     _builder = builder
@@ -950,6 +994,14 @@ class _PrepareExamples:
     """A framework's `_prepare_examples`, replaced on the instance: what a worker prepared for exactly this batch, or
     the method it replaces."""
 
+    rebound = _BuildInputs.rebound
+
+    @property
+    def __signature__(self):
+        return inspect.signature(
+            self.replaced if self.replaced is not None else type(self.owner)._prepare_examples.__get__(self.owner)
+        )
+
     def __init__(self, owner, key):
         self.owner, self.key = owner, key
         self.replaced = vars(owner).get("_prepare_examples")  # a method someone else had set on the instance, if any
@@ -982,7 +1034,7 @@ def prepare_examples_in_workers(framework):
         logger.info(f"worker_examples: {type(framework).__name__} not supported ({type(error).__name__}: {error})")
         return False
 
-    framework._prepare_examples = _PrepareExamples(framework, stand_in.key)
+    _set_on_instance(framework, "_prepare_examples", _PrepareExamples(framework, stand_in.key))
     _framework_stand_in = stand_in
     return True
 

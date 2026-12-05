@@ -170,6 +170,12 @@ def patch_attention_mask(vlm):
 # layout is batched, `vision_attn` runs both forms once on random tensors of exactly that shape, dtype and device,
 # forward and backward, and batches the layout only if they agree bit for bit; otherwise that layout keeps the
 # upstream per-chunk calls.
+#
+# Not under gradient checkpointing of the vision blocks: a checkpoint recomputes a block's forward in the backward,
+# after the vision forward (and its layout) has ended, possibly in another thread, and a non-reentrant checkpoint
+# requires the recomputation to save tensors of the same shapes. Checked in every vision forward (transformers'
+# checkpointing flag, which may be set after the path was installed) and, in eager mode, in every attention call
+# (saved-tensor hooks: any non-reentrant checkpoint wrapper); the layers then run upstream's attention.
 
 
 _ATTENTION_FAMILIES = {  # transformers modeling module -> (attention class, vision model class, has window attention)
@@ -194,11 +200,19 @@ decisions = {}  # (chunks, length, heads, head_dim, dtype, device, with gradient
 
 class _VisionForward(threading.local):
     """Chunk layouts of the vision forward in progress in this thread, each (number of chunks, chunk length) or None
-    when the chunks differ: `frames` for full attention, `windows` for window attention. Set once per forward."""
+    when the chunks differ: `frames` for full attention, `windows` for window attention. Set once per forward of a
+    vision model that has the path (and cleared for the forward of one that does not), restored when it returns."""
 
     frames = None
     windows = None
     windowed = False
+
+
+# The class methods are replaced once per transformers module, for every instance; each instance says whether it has
+# the speedup ("exact": a layout is batched only if the probe shows it is bitwise identical; "relaxed", every uniform
+# layout, is not used here). An instance without the attribute (a model that did not go through get_vlm_model) runs
+# the upstream code.
+_MODE = "_starvla_vision_attn"
 
 
 _State = _VisionForward()
@@ -238,7 +252,7 @@ def _bitwise(layout, heads, head_dim, dtype, device):
     if layout is None:
         return layout
     with_grad = torch.is_grad_enabled()
-    key = (*layout, heads, head_dim, str(dtype), str(device), with_grad)
+    key = (*layout, heads, head_dim, str(dtype), str(device), with_grad, _kernel_settings())
     if key not in decisions:
         chunks, length = layout
         generator = torch.Generator().manual_seed(0)
@@ -272,6 +286,47 @@ def _bitwise(layout, heads, head_dim, dtype, device):
     return layout if decisions[key] else None
 
 
+_declines_reported = set()
+
+
+def _report_declined(where):
+    if where not in _declines_reported:
+        _declines_reported.add(where)
+        logger.warning(f"batch_vision_attention: not applicable while {where}; these vision layers run upstream's "
+                       f"attention")
+
+
+def _blocks_checkpointed(vision_model):
+    """Transformers' gradient checkpointing of the vision blocks (enabled before or after the path was installed):
+    a GradientCheckpointingLayer recomputes its forward in the backward when its flag is set and it is training."""
+    block = vision_model.blocks[0] if len(vision_model.blocks) else None
+    return block is not None and block.training and bool(
+        getattr(block, "gradient_checkpointing", False) or getattr(vision_model, "gradient_checkpointing", False))
+
+
+def _recomputable():
+    """Is this attention call inside a non-reentrant checkpoint (any wrapper, transformers' or torch's), in its
+    forward or in its recomputation? Both run with saved-tensor hooks installed. Eager only: compiled code (the
+    blocks of compile_vision) takes the checkpointing decision of the vision model's forward above."""
+    if torch.compiler.is_compiling():
+        return False
+    try:
+        return torch._C._autograd._top_saved_tensors_default_hooks(False) is not None
+    except (AttributeError, TypeError, RuntimeError):  # another torch: transformers' flag is the only check
+        return False
+
+
+def _kernel_settings():
+    """The process settings that choose the SDPA kernel (and so whether a batched call is bitwise identical to one
+    call per chunk): the CUDA backends allowed, deterministic algorithms. Part of every probe and layout key."""
+    backends = torch.backends.cuda
+    flags = []
+    for name in ("flash_sdp_enabled", "mem_efficient_sdp_enabled", "math_sdp_enabled", "cudnn_sdp_enabled"):
+        flag = getattr(backends, name, None)
+        flags.append(flag() if callable(flag) else None)
+    return (*flags, torch.are_deterministic_algorithms_enabled())
+
+
 def _layout(cu_seqlens):
     """The uniform layout of this attention call, or None. It must have as many chunks as the call's boundaries."""
     chunks = cu_seqlens.shape[0] - 1
@@ -290,24 +345,26 @@ def _install_vision_attention(modeling):
     original = attention_class.forward
     original_model_forward = model_class.forward
 
-    def layouts_of(self, grid_thw):
-        """(frames, windows) for this grid, each batched only if the probe passed. (None, None) when they cannot be
-        derived here (another transformers version, whose vision model has other methods)."""
+    def layouts_of(self, grid_thw, relaxed):
+        """(frames, windows) for this grid, each batched only if the probe passed (or uniform, if relaxed). (None,
+        None) when they cannot be derived here (another transformers version, whose vision model has other
+        methods)."""
         rows = tuple(tuple(row) for row in grid_thw.tolist())  # one host read per forward
         attention = self.blocks[0].attn
         weight = attention.qkv.weight
         device = weight.device
         dtype = torch.get_autocast_dtype(device.type) if torch.is_autocast_enabled(device.type) else weight.dtype
         layouts = _tables(self).setdefault("layouts", {})
-        key = (rows, dtype, str(device), torch.is_grad_enabled())
+        key = (rows, dtype, str(device), torch.is_grad_enabled(), relaxed, *_geometry(self), _kernel_settings())
         if key not in layouts:
             if len(layouts) >= _MAX_LAYOUTS:
                 layouts.pop(next(iter(layouts)))
             # not from weight.shape: DeepSpeed ZeRO-3 leaves an empty placeholder outside the module's forward
             shape = (attention.num_heads, attention.qkv.in_features // attention.num_heads, dtype, device)
-            frames = _bitwise(_frame_layout(rows), *shape)
+            decide = (lambda layout, *_: layout) if relaxed else _bitwise
+            frames = decide(_frame_layout(rows), *shape)
             try:
-                windows = _bitwise(_window_layout(self, grid_thw), *shape) if windowed else None
+                windows = decide(_window_layout(self, grid_thw), *shape) if windowed else None
             except Exception as error:  # e.g. transformers >= 5.17 has no get_window_index: those layers as upstream
                 windows = None
                 logger.info(f"vision_attn: window layout not available ({type(error).__name__}: {error})")
@@ -315,26 +372,35 @@ def _install_vision_attention(modeling):
         return layouts[key]
 
     def model_forward(self, hidden_states, grid_thw, **kwargs):
-        if self.config._attn_implementation in _UPSTREAM_ONLY:
-            return original_model_forward(self, hidden_states, grid_thw, **kwargs)
-        try:
-            layouts = layouts_of(self, grid_thw)
-        except Exception as error:  # must never stop a forward that runs without it
-            layouts = (None, None)
-            if not _tables(self).get("reported"):
-                _tables(self)["reported"] = True
-                logger.info(f"vision_attn: left off for this model ({type(error).__name__}: {error})")
+        mode = self.__dict__.get(_MODE)
+        layouts = (None, None)  # upstream: this model has no batched attention, or an implementation keeping upstream's
+        if mode is not None and _blocks_checkpointed(self):
+            _report_declined("the vision blocks use gradient checkpointing (the recomputation in the backward "
+                                  "would not see the batched layout)")
+        elif mode == "exact" and self.training and getattr(self.blocks[0].attn, "attention_dropout", 0.0) > 0:
+            _report_declined("the vision attention has dropout (the probe compares calls without it)")
+        elif mode is not None and self.config._attn_implementation not in _UPSTREAM_ONLY:
+            try:
+                layouts = layouts_of(self, grid_thw, mode == "relaxed")
+            except Exception as error:  # must never stop a forward that runs without it
+                if not _tables(self).get("reported"):
+                    _tables(self)["reported"] = True
+                    logger.info(f"vision_attn: left off for this model ({type(error).__name__}: {error})")
+        saved = _State.frames, _State.windows, _State.windowed
         _State.frames, _State.windows = layouts
         _State.windowed = windowed
         try:
             return original_model_forward(self, hidden_states, grid_thw, **kwargs)
         finally:
-            _State.frames = _State.windows = None
-            _State.windowed = False
+            _State.frames, _State.windows, _State.windowed = saved
 
     def forward(self, hidden_states, cu_seqlens, rotary_pos_emb=None, position_embeddings=None, **kwargs):
         impl = self.config._attn_implementation
         uniform = None if impl in _UPSTREAM_ONLY else _layout(cu_seqlens)
+        if uniform is not None and _recomputable():
+            _report_declined("a vision layer runs inside a gradient checkpoint (the recomputation in the "
+                                  "backward would not see the batched layout)")
+            uniform = None
         if uniform is None:
             if rotary_pos_emb is not None:  # transformers 4.x only; the 5.x signature has no such argument
                 kwargs["rotary_pos_emb"] = rotary_pos_emb
@@ -373,8 +439,10 @@ def _install_vision_attention(modeling):
     _attention_installed.add(modeling.__name__)
 
 
-def batch_vision_attention(vlm):
-    """Batch the vision attention if the backbone's vision tower is one of the Qwen families."""
+def batch_vision_attention(vlm, relaxed=False):
+    """Batch the vision attention of this backbone's vision tower if it is one of the Qwen families: every layout
+    the probe shows to be bitwise identical, or with `relaxed` every uniform layout. The classes are patched once;
+    the path is on for this vision model instance only."""
     visual = getattr(getattr(getattr(vlm, "model", None), "model", None), "visual", None)
     family = type(visual).__module__
     if visual is None or family not in _ATTENTION_FAMILIES:
@@ -382,6 +450,7 @@ def batch_vision_attention(vlm):
     if _attention_implementation(visual, vlm.model) in _UPSTREAM_ONLY:
         return False
     _install_vision_attention(sys.modules[family])
+    visual.__dict__[_MODE] = "relaxed" if relaxed else "exact"
     return True
 
 
@@ -407,6 +476,10 @@ def batch_vision_attention(vlm):
 
 _positions_installed = set()
 _MAX_TABLES = 16
+# transformers 4: the class methods are replaced once per transformers module; an instance uses the memoized tables
+# only if it has the path (the transformers 5 helpers are module functions without an instance: memoized for the
+# process, pure functions of the grid and their other arguments).
+_POSITIONS = "_starvla_vision_pos"
 
 
 def _grid_key(grid_thw):
@@ -420,6 +493,12 @@ def _table_key(grid_thw, *rest):
     return (_grid_key(grid_thw), torch.is_inference_mode_enabled(), *rest)
 
 
+def _geometry(vision_model):
+    """The settings of a vision model, besides the grid, that its position and window tables depend on (patch and
+    merge sizes, window size): plain attributes that can be changed on the instance, so they belong to every key."""
+    return tuple(getattr(vision_model, name, None) for name in ("patch_size", "spatial_merge_size", "window_size"))
+
+
 def _remember(cache, key, value):
     if len(cache) >= _MAX_TABLES:
         cache.pop(next(iter(cache)))
@@ -431,9 +510,20 @@ def _memoize_rot_pos_emb(model_class):
     original_rot = model_class.rot_pos_emb
 
     def rot_pos_emb(self, grid_thw):
+        if not self.__dict__.get(_POSITIONS):
+            return original_rot(self, grid_thw)
         inv_freq = self.rotary_pos_emb.inv_freq
-        rot_cache = _tables(self).setdefault("rot_pos_emb", {})
-        key = _table_key(grid_thw, str(inv_freq.device), str(inv_freq.dtype))
+        if inv_freq.is_inference():  # no version counter to tell a change by: as upstream
+            return original_rot(self, grid_thw)
+        tables = _tables(self)
+        rot_cache = tables.setdefault("rot_pos_emb", {})
+        # The tables are a function of the values of inv_freq: they are dropped when the buffer is another tensor
+        # (model.to(), .bfloat16().float(), load_state_dict with assign) or was changed in place (its version).
+        source = tables.get("rot_pos_emb_source")
+        if source is None or source[0] is not inv_freq or source[1] != inv_freq._version:
+            rot_cache.clear()
+            tables["rot_pos_emb_source"] = (inv_freq, inv_freq._version)
+        key = _table_key(grid_thw, str(inv_freq.device), str(inv_freq.dtype), *_geometry(self))
         hit = rot_cache.get(key)
         if hit is None:
             hit = _remember(rot_cache, key, original_rot(self, grid_thw).detach())
@@ -447,8 +537,10 @@ def _memoize_window_index(model_class):
     original = model_class.get_window_index
 
     def get_window_index(self, grid_thw):
+        if not self.__dict__.get(_POSITIONS):
+            return original(self, grid_thw)
         cache = _tables(self).setdefault("window_index", {})
-        key = _table_key(grid_thw, str(grid_thw.device))
+        key = _table_key(grid_thw, str(grid_thw.device), *_geometry(self))
         hit = cache.get(key)
         if hit is None:
             hit = _remember(cache, key, original(self, grid_thw))
@@ -504,6 +596,8 @@ def _install_qwen3(qwen3):
         return idx_tensor, weight_tensor
 
     def fast_pos_embed_interpolate(self, grid_thw):
+        if not self.__dict__.get(_POSITIONS):
+            return original_interpolate(self, grid_thw)
         grid = _grid_key(grid_thw)
         weight = self.pos_embed.weight
         interp_cache = _tables(self).setdefault("interp_indices", {})
@@ -532,7 +626,8 @@ def _install_qwen3(qwen3):
         patch_pos_embeds = torch.cat(patch_pos_embeds_permute)
         return patch_pos_embeds
 
-    fast_pos_embed_interpolate._starvla_original = qwen3.Qwen3VLVisionModel.fast_pos_embed_interpolate
+    original_interpolate = qwen3.Qwen3VLVisionModel.fast_pos_embed_interpolate
+    fast_pos_embed_interpolate._starvla_original = original_interpolate
     qwen3.Qwen3VLVisionModel.fast_pos_embed_interpolate = fast_pos_embed_interpolate
 
 
@@ -671,17 +766,17 @@ def cache_vision_positions(vlm):
         return False
     family = type(visual).__module__
     modeling = sys.modules.get(family)
-    if family in _positions_installed:
-        return True
-    if modeling is not None and _install_vision_utils(modeling):
+    if family not in _positions_installed:
+        if modeling is not None and _install_vision_utils(modeling):
+            pass
+        elif family not in _POSITION_FAMILIES:
+            return False
+        else:
+            try:
+                _POSITION_FAMILIES[family](modeling)
+            except AttributeError as error:  # another transformers version, whose classes lack these methods
+                logger.info(f"vision_pos: {family} has another layout here ({error}); left alone")
+                return False
         _positions_installed.add(family)
-        return True
-    if family not in _POSITION_FAMILIES:
-        return False
-    try:
-        _POSITION_FAMILIES[family](modeling)
-    except AttributeError as error:  # another transformers version, whose classes lack these methods
-        logger.info(f"vision_pos: {family} has another layout here ({error}); left alone")
-        return False
-    _positions_installed.add(family)
+    visual.__dict__[_POSITIONS] = True
     return True
