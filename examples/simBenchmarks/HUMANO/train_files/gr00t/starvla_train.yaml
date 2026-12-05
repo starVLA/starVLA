@@ -9,6 +9,12 @@ is_debug: false
 version_id: "0.21"
 framework:
   name: CosmosGR00T
+  action_model:
+    use_vl_layernorm: true
+    use_vl_self_attention: true
+    freeze_projector: false
+    freeze_diffusion_model: false
+    use_future_tokens: false
 
 datasets:
   vla_data:

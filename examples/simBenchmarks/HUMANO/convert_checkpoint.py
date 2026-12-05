@@ -128,14 +128,14 @@ def conversion_config(source, *, backbone_path=None, backbone_revision=None, dat
     dtype = weight_dtype or checkpoint_dtype(source)
     # Expand native defaults here; the model consumes ordinary CosmosGR00T capabilities.
     action = {
-        "input_embedding_dim": 1536,
         "hidden_size": 1024,
         "max_num_embodiments": 32,
         "action_horizon": 40,
         "state_history_length": 1,
         "use_alternate_vl_dit": True,
         "attend_text_every_n_blocks": 2,
-        "use_vlln": True,
+        "use_vl_layernorm": native.get("use_vlln", True),
+        "use_vl_self_attention": True,
         "vl_self_attention_cfg": None,
         "add_pos_embed": True,
         "max_seq_len": 1024,
@@ -145,8 +145,8 @@ def conversion_config(source, *, backbone_path=None, backbone_revision=None, dat
         "noise_s": 0.999,
         "num_timestep_buckets": 1000,
         "state_dropout_prob": 0.8,
-        "tune_projector": True,
-        "tune_diffusion_model": True,
+        "freeze_projector": not native.get("tune_projector", True),
+        "freeze_diffusion_model": not native.get("tune_diffusion_model", True),
         "tune_vlln": True,
         "diffusion_model_cfg": {
             "positional_embeddings": None,
@@ -168,6 +168,7 @@ def conversion_config(source, *, backbone_path=None, backbone_revision=None, dat
             "state_dim": native.get("max_state_dim", 132),
             "use_multi_embodiment": True,
             "num_target_vision_tokens": 0,
+            "use_future_tokens": False,
             "time_sampling": "scaled_beta",
             "use_encoder_attention_mask": False,
             "weight_dtype": dtype,

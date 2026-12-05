@@ -186,6 +186,11 @@ class FlowmatchingActionHeadConfig(PretrainedConfig):
     attend_text_every_n_blocks: int = field(default=2)
     use_encoder_attention_mask: bool = field(default=True)
     use_vlln: bool = field(default=True)
+    use_vl_layernorm: bool = field(default=False)
+    use_vl_self_attention: bool = field(default=False)
+    freeze_projector: bool = field(default=False)
+    freeze_diffusion_model: bool = field(default=False)
+    use_future_tokens: bool = field(default=True)
     state_history_length: int = field(default=1)
     state_dropout_prob: float = field(default=0.0)
     time_sampling: str = field(default="clipped_beta")
@@ -229,7 +234,7 @@ class FlowmatchingActionHead(nn.Module):
         # ------------------------------------------------------------------
         action_model_type = config.action_model_type
         action_model_cfg = DiTConfig[action_model_type]
-        self.input_embedding_dim = getattr(config, "input_embedding_dim", action_model_cfg["input_embedding_dim"])
+        self.input_embedding_dim = action_model_cfg["input_embedding_dim"]
 
         diffusion_model_cfg = config.diffusion_model_cfg
         diffusion_model_cfg = {**action_model_cfg, **diffusion_model_cfg}
@@ -304,14 +309,18 @@ class FlowmatchingActionHead(nn.Module):
             **mlp_kwargs,
         )
 
-        # Optional VL normalization/refinement used by GR00T N1.7; absent settings are identity operations.
+        # Opt in with a new key; legacy use_vlln was unused and retains that behavior.
         self.vlln = (
             nn.LayerNorm(diffusion_model_cfg["cross_attention_dim"])
-            if getattr(config, "use_vlln", False)
+            if getattr(config, "use_vl_layernorm", False)
             else nn.Identity()
         )
         vl_self_attention_cfg = getattr(config, "vl_self_attention_cfg", None)
-        if vl_self_attention_cfg and vl_self_attention_cfg.get("num_layers", 0) > 0:
+        if (
+            getattr(config, "use_vl_self_attention", False)
+            and vl_self_attention_cfg
+            and vl_self_attention_cfg.get("num_layers", 0) > 0
+        ):
             self.vl_self_attention = SelfAttentionTransformer(**vl_self_attention_cfg)
         else:
             self.vl_self_attention = nn.Identity()
@@ -321,10 +330,10 @@ class FlowmatchingActionHead(nn.Module):
         #   sequence so the DiT has dedicated "planning" slots.
         #   num_target_vision_tokens controls how many such tokens are added.
         # ------------------------------------------------------------------
-        # A zero token count omits the learned queries without changing the state/action sequence.
+        # Preserve legacy empty embeddings at count 0; native checkpoints can explicitly omit the module.
         num_target_vision_tokens = getattr(config, "num_target_vision_tokens", 32)
         self.future_tokens = None
-        if num_target_vision_tokens:
+        if getattr(config, "use_future_tokens", True):
             self.future_tokens = nn.Embedding(num_target_vision_tokens, self.input_embedding_dim)
             nn.init.normal_(self.future_tokens.weight, mean=0.0, std=0.02)
 
@@ -348,8 +357,9 @@ class FlowmatchingActionHead(nn.Module):
         self.num_timestep_buckets = config.num_timestep_buckets
         self.config = config
 
-        self.tune_projector = getattr(config, "tune_projector", True)
-        self.tune_diffusion_model = getattr(config, "tune_diffusion_model", True)
+        # Legacy tune_* fields were unused; freezing requires explicit new settings.
+        self.tune_projector = not getattr(config, "freeze_projector", False)
+        self.tune_diffusion_model = not getattr(config, "freeze_diffusion_model", False)
         self.tune_vlln = getattr(config, "tune_vlln", True)
         if not self.tune_projector:
             if self.state_encoder is not None:

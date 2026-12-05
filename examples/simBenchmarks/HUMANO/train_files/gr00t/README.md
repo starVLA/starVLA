@@ -325,8 +325,9 @@ The action-head configuration in `framework.action_model`, including its DiT set
 | --- | --- |
 | Embodiment-specific state/action projections | `use_multi_embodiment` enables projection banks sized by `max_num_embodiments`; `embodiment_id` selects the bank. |
 | Alternating image/non-image conditioning in the checkpoint's 32-layer DiT | `use_alternate_vl_dit` and `attend_text_every_n_blocks` select the attention schedule; `use_encoder_attention_mask` controls padding masks in ordinary attention; alternating attention always combines padding masks with the image/text split. |
-| VL normalization and self-attention | `use_vlln` and `vl_self_attention_cfg` configure the checkpoint's feature-refinement layers. |
-| No future-vision tokens | `num_target_vision_tokens: 0` skips those tokens. |
+| VL normalization and self-attention | `use_vl_layernorm` enables normalization; `use_vl_self_attention` enables the layers defined by `vl_self_attention_cfg`. |
+| No future-vision tokens | `use_future_tokens: false` omits the embedding module; legacy configurations retain it even when `num_target_vision_tokens: 0`. |
+| Frozen action-head components | `freeze_projector` and `freeze_diffusion_model` explicitly freeze the corresponding components and keep them in eval mode during training. |
 | State history and training-time dropout | `state_history_length` and `state_dropout_prob` set the input history and dropout probability. |
 | Native flow-matching time distribution | `time_sampling: scaled_beta` selects native sampling; `clipped_beta` retains the existing Cosmos default. |
 | Model and dataset dimensions | `state_dim` and `action_dim` define model widths; optional `data_state_dim`, `data_action_dim` and `data_action_horizon` define data padding and returned action shape. |
