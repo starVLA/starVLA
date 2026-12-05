@@ -1,0 +1,48 @@
+# Training defaults used when converting a checkpoint for the starVLA trainer.
+# The converter fills architecture and data transforms; train from its exported config.
+run_id: cosmos_gr00t_humano_basic
+run_root_dir: results/Checkpoints
+seed: 42
+wandb_project: starVLA_HUMANO
+wandb_entity: null
+is_debug: false
+version_id: "0.21"
+framework:
+  name: CosmosGR00T
+
+datasets:
+  vla_data:
+    dataset_py: lerobot_datasets
+    include_state: true
+    # The converter fills state_action_transform and dataset_metadata from the checkpoint.
+    # Root containing train/<suite>/<task>; use training data for every suite.
+    data_root_dir: ???
+    # Change basic to advanced, condition, goal, long, movement, object or spatial.
+    # Select the converted checkpoint trained on that suite.
+    # Joint training: humano_all (all 100 suite/task entries).
+    # Single-task smoke/debug only: humano_box_lifting.
+    data_mix: humano_basic
+    action_mode: abs
+    drop_incomplete_action_chunks: true
+    state_action_dtype: float32
+    per_device_batch_size: 1
+    num_workers: 0
+    video_backend: torchvision_av
+
+trainer:
+  max_train_steps: ???
+  num_warmup_steps: 0
+  save_interval: 1000
+  eval_interval: 1000
+  logging_frequency: 1
+  learning_rate:
+    base: 2.0e-5
+  lr_scheduler_type: constant
+  scheduler_specific_kwargs: {}
+  freeze_modules:
+  gradient_clipping: 1.0
+  optimizer:
+    betas: [0.9, 0.95]
+    eps: 1.0e-8
+    weight_decay: 1.0e-8
+  save_format: pt
