@@ -1,5 +1,7 @@
 # Copyright 2025 starVLA community. All rights reserved.
 # Licensed under the MIT License.
+# Modified by [Jiajun Fu / Tsinghua University] in [2026].
+# Modification: [load optional checkpoint-configured state/action transforms].
 """PolicyNormProcessor — reuse the training-time ComposedModalityTransform.
 
 This class replaces the hand-rolled un-normalization math that previously
@@ -9,15 +11,16 @@ used at training time from a checkpoint:
   1. Read ``config.yaml`` next to the ckpt → resolve ``data_mix`` →
      look up ``robot_type`` from ``DATASET_NAMED_MIXTURES`` →
      fetch the ``DataConfig`` from ``ROBOT_TYPE_CONFIG_MAP``.
-  2. Build the transform pipeline via ``data_config.transform()``.
+  2. Use saved ``state_action_transform`` when configured; otherwise build the
+     transform pipeline via ``data_config.transform()``.
   3. Reconstruct a ``DatasetMetadata`` from the saved
      ``dataset_statistics.json`` (which stores **combined** per-modality
      arrays of length ``D``) by splitting it into per-key entries that match
      ``data_config.action_keys`` / ``state_keys``.
   4. ``set_metadata(...)`` binds the metadata into every transform.
 
-After construction the caller simply invokes :meth:`unapply_actions` /
-:meth:`apply_state` to get/normalize tensors using the same code path as
+After construction the caller uses :meth:`unapply_actions` or
+``transform.apply`` on named state fields with the same code path as
 training — there is no second source of truth for normalization math.
 """
 
@@ -38,6 +41,7 @@ from starVLA.dataloader.gr00t_lerobot.schema import (
     StateActionMetadata,
 )
 from starVLA.dataloader.gr00t_lerobot.transform.base import ComposedModalityTransform
+from starVLA.dataloader.gr00t_lerobot.transform.state_action import StateActionTransform
 from starVLA.model.framework.share_tools import read_mode_config
 
 logger = logging.getLogger(__name__)
@@ -64,8 +68,7 @@ def _resolve_robot_type(
         data_mix = model_cfg["datasets"]["vla_data"]["data_mix"]
     except (KeyError, TypeError) as e:
         raise KeyError(
-            "ckpt config.yaml is missing `datasets.vla_data.data_mix`; "
-            "cannot resolve training-time robot_type."
+            "ckpt config.yaml is missing `datasets.vla_data.data_mix`; " "cannot resolve training-time robot_type."
         ) from e
 
     if data_mix not in DATASET_NAMED_MIXTURES:
@@ -261,9 +264,7 @@ class PolicyNormProcessor:
                 unnorm_key = next(iter(norm_stats.keys()))
             # else: defer error to step 3 below after robot_type resolution attempt
         elif unnorm_key not in norm_stats:
-            raise KeyError(
-                f"unnorm_key={unnorm_key!r} not in {list(norm_stats.keys())}"
-            )
+            raise KeyError(f"unnorm_key={unnorm_key!r} not in {list(norm_stats.keys())}")
         self._unnorm_key = unnorm_key  # may still be None for multi-key case
 
         # 1) Resolve which DataConfig was used at training.
@@ -279,7 +280,8 @@ class PolicyNormProcessor:
         self._state_keys: List[str] = list(getattr(self._data_config, "state_keys", []))
 
         # 2) Build training-time transform pipeline.
-        transform = self._data_config.transform()
+        transform_cfg = cfg["datasets"]["vla_data"].get("state_action_transform")
+        transform = StateActionTransform(**transform_cfg) if transform_cfg is not None else self._data_config.transform()
         if not isinstance(transform, ComposedModalityTransform):
             transform = ComposedModalityTransform(transforms=[transform])
         self._transform = transform
@@ -314,8 +316,7 @@ class PolicyNormProcessor:
         self._transform.eval()  # mark transforms as eval-mode
 
         logger.info(
-            "PolicyNormProcessor ready: robot_type=%s, unnorm_key=%s, "
-            "action_keys=%s (dims=%s), state_keys=%s",
+            "PolicyNormProcessor ready: robot_type=%s, unnorm_key=%s, " "action_keys=%s (dims=%s), state_keys=%s",
             robot_type,
             unnorm_key,
             self._action_keys,
@@ -368,9 +369,7 @@ class PolicyNormProcessor:
             ``(T, D)`` un-normalized actions in env coordinates.
         """
         normalized_actions = np.asarray(normalized_actions)
-        assert normalized_actions.ndim == 2, (
-            f"Expected (T, D); got shape {normalized_actions.shape}"
-        )
+        assert normalized_actions.ndim == 2, f"Expected (T, D); got shape {normalized_actions.shape}"
 
         # Split (T, D) into per-key {full_key: torch.Tensor[T, dim_k]}.
         data: Dict[str, torch.Tensor] = {}

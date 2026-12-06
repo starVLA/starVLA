@@ -1,5 +1,7 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2025-26 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+# Modified by [Jiajun Fu / Tsinghua University] in [2026].
+# Modification: [add configurable encoder masking and alternating vision-language attention to DiT].
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -79,7 +81,8 @@ class BasicTransformerBlock(nn.Module):
         attention_bias: bool = False,
         upcast_attention: bool = False,
         norm_elementwise_affine: bool = True,
-        norm_type: str = "layer_norm",  # 'layer_norm', 'ada_norm', 'ada_norm_zero', 'ada_norm_single', 'ada_norm_continuous', 'layer_norm_i2vgen'
+        norm_type: str = "layer_norm",
+        # 'layer_norm', 'ada_norm', 'ada_norm_zero', 'ada_norm_single', 'ada_norm_continuous', 'layer_norm_i2vgen'
         norm_eps: float = 1e-5,
         final_dropout: bool = False,
         attention_type: str = "default",
@@ -208,7 +211,7 @@ class DiT(ModelMixin, ConfigMixin):
         compute_dtype=torch.float32,
         final_dropout: bool = True,
         positional_embeddings: Optional[str] = "sinusoidal",
-        # This is the single forward-mode switch:
+        # Controls self-attention interleaving:
         #   False -> legacy all-cross attention; True -> canonical interleaving.
         # Released checkpoints may come from an older repository snapshot;
         # use the checkpoint-time code/config when exact reproduction matters.
@@ -217,12 +220,21 @@ class DiT(ModelMixin, ConfigMixin):
         # interleave_self_attention after this value is applied.
         use_canonical_forward: Optional[bool] = None,
         cross_attention_dim: Optional[int] = None,
+        use_alternate_vl_dit: bool = False,
+        attend_text_every_n_blocks: int = 2,
+        # Controls ordinary cross-attention; alternating attention always excludes padded tokens.
+        use_encoder_attention_mask: bool = True,
         **kwargs,
     ):
         super().__init__()
         if use_canonical_forward is not None:
             interleave_self_attention = bool(use_canonical_forward)
         self._interleave_self_attention = bool(interleave_self_attention)
+        if use_alternate_vl_dit:
+            if not self._interleave_self_attention:
+                raise ValueError("use_alternate_vl_dit requires interleave_self_attention=True")
+            if attend_text_every_n_blocks <= 0:
+                raise ValueError("attend_text_every_n_blocks must be positive")
         self.attention_head_dim = attention_head_dim
         self.inner_dim = self.config.num_attention_heads * self.config.attention_head_dim
         self.gradient_checkpointing = False
@@ -279,7 +291,16 @@ class DiT(ModelMixin, ConfigMixin):
         return_all_hidden_states: bool = False,
         encoder_attention_mask=None,
         return_pre_output: bool = False,
+        image_mask: Optional[torch.Tensor] = None,
     ):
+        # GR00T N1.7 alternates image and non-image conditioning across DiT cross-attention blocks.
+        if self.config.use_alternate_vl_dit:
+            if image_mask is None or encoder_attention_mask is None:
+                raise ValueError("Alternating attention requires image_mask and encoder_attention_mask")
+            # Non-image context includes text and special tokens, but neither group includes padding.
+            image_attention_mask = image_mask & encoder_attention_mask
+            non_image_attention_mask = (~image_mask) & encoder_attention_mask
+
         # Encode timesteps
         temb = self.timestep_encoder(timestep)
 
@@ -309,11 +330,19 @@ class DiT(ModelMixin, ConfigMixin):
                     block_encoder_hidden_states = encoder_hidden_states[idx]
                 else:
                     block_encoder_hidden_states = encoder_hidden_states
+                block_encoder_attention_mask = encoder_attention_mask if self.config.use_encoder_attention_mask else None
+                if self.config.use_alternate_vl_dit:
+                    # Count cross-attention blocks only: every other block is self-attention.
+                    block_encoder_attention_mask = (
+                        non_image_attention_mask
+                        if idx % (2 * self.config.attend_text_every_n_blocks) == 0
+                        else image_attention_mask
+                    )
                 hidden_states = block(
                     hidden_states,
                     attention_mask=None,
                     encoder_hidden_states=block_encoder_hidden_states,
-                    encoder_attention_mask=encoder_attention_mask,
+                    encoder_attention_mask=block_encoder_attention_mask,
                     temb=temb,
                 )
             all_hidden_states.append(hidden_states)
