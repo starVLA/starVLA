@@ -1,0 +1,9 @@
+# Paths relative to CHECKPOINT_ROOT; point each directory at its suite-trained checkpoint.
+advanced: advanced/gr00t-starvla
+basic: basic/gr00t-starvla
+condition: condition/gr00t-starvla
+goal: goal/gr00t-starvla
+long: long/gr00t-starvla
+movement: movement/gr00t-starvla
+object: object/gr00t-starvla
+spatial: spatial/gr00t-starvla
