@@ -12,6 +12,7 @@ low-cost backbone for fast VLA ablations and edge deployment.
 ### Requirements
 
 - `transformers >= 4.50.0` for `SmolVLMForConditionalGeneration` (the repository pin `transformers==4.57.0` works)
+- `num2words` (`pip install num2words`) — required by the SmolVLM processor in transformers
 - SmolVLM2 weights from Hugging Face (`HuggingFaceTB/SmolVLM2-*`)
 
 ### Smoke Test (single GPU)

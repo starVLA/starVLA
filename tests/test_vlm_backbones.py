@@ -182,11 +182,11 @@ def _tiny_smolvlm(processor):
     from transformers import AutoConfig, SmolVLMConfig, SmolVLMForConditionalGeneration
     from transformers.models.smolvlm.configuration_smolvlm import SmolVLMVisionConfig
 
-    image_processor = processor.image_processor
-    image_size = image_processor.size["longest_edge"]
-    patch_size = image_processor.patch_size
-    num_patches = (image_size // patch_size) ** 2
-    scale_factor = round((num_patches / processor.image_seq_len) ** 0.5)
+    # patch_size lives in the model vision config, not the image processor
+    real_cfg = AutoConfig.from_pretrained(SMOLVLM_ID)
+    image_size = real_cfg.vision_config.image_size
+    patch_size = real_cfg.vision_config.patch_size
+    scale_factor = real_cfg.scale_factor
 
     vision = SmolVLMVisionConfig(
         hidden_size=HIDDEN,
@@ -258,7 +258,9 @@ class InternVL35WrapperTest(unittest.TestCase):
 
         hidden.float().square().mean().backward()
         _assert_grads_finite_nonzero(self, self.iface.model.language_model.parameters(), "InternVL language model")
-        _assert_grads_finite_nonzero(self, self.iface.model.mlp1.parameters(), "InternVL projector (mlp1)")
+        _assert_grads_finite_nonzero(
+            self, self.iface.model.multi_modal_projector.parameters(), "InternVL projector (multi_modal_projector)"
+        )
 
     def test_hidden_size_alignment(self):
         self.assertEqual(self.iface.model.config.hidden_size, self.iface.model.config.text_config.hidden_size)
