@@ -86,6 +86,13 @@ class _SmolVLM2_VL_Interface(nn.Module):
         if hasattr(processor, "tokenizer") and processor.tokenizer is not None:
             processor.tokenizer.padding_side = "left"
 
+        # SmolVLM2's image processor defaults to `do_image_splitting=True` with
+        # `size` up to 2048px, so a small 224x224 robot view is upscaled and
+        # tiled into ~17 crops (~1088 image tokens). Robot images are low
+        # resolution, so process each view as a single crop instead (64 tokens).
+        if hasattr(processor, "image_processor") and hasattr(processor.image_processor, "do_image_splitting"):
+            processor.image_processor.do_image_splitting = False
+
         if enable_grad_ckpt:
             try:
                 model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
