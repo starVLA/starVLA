@@ -19,7 +19,7 @@
 
 set -euo pipefail
 
-PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)}"
+PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
 cd "${PROJECT_DIR}"
 export PYTHONPATH="${PROJECT_DIR}:${PYTHONPATH:-}"
 
