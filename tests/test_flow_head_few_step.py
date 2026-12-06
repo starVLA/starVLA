@@ -246,11 +246,12 @@ class SelfDistillTest(unittest.TestCase):
             t_mid_disc = ((t + half[:, 0, 0]) * head.num_timestep_buckets).long()
             v2 = manual_velocity(x_mid, t_mid_disc)
             expected = ((v1 + v2) / 2.0).clamp(-20.0, 20.0)
-            # Eq. 11 equivalence: (x_t - x_end) / (1 - t) == (v1 + v2) / 2.
-            # Checked in float64 to avoid float32 cancellation in x_t - x_end.
+            # Eq. 11 equivalence: (x_end - x_t) / (1 - t) == (v1 + v2) / 2
+            # (this head integrates toward t=1, the mirror of the paper's t=0).
+            # Checked in float64 to avoid float32 cancellation in x_end - x_t.
             half_d = half.double()
             x_end_d = noisy.double() + half_d * v1.double() + half_d * v2.double()
-            endpoint_form = ((noisy.double() - x_end_d) / (1.0 - t_b.double())).clamp(-20.0, 20.0)
+            endpoint_form = ((x_end_d - noisy.double()) / (1.0 - t_b.double())).clamp(-20.0, 20.0)
         self.assertTrue(torch.equal(target, expected))
         self.assertTrue(torch.allclose(target.double(), endpoint_form, atol=1e-6))
 
