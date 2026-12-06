@@ -245,12 +245,14 @@ class SelfDistillTest(unittest.TestCase):
             x_mid = noisy + half * v1
             t_mid_disc = ((t + half[:, 0, 0]) * head.num_timestep_buckets).long()
             v2 = manual_velocity(x_mid, t_mid_disc)
-            x_end = x_mid + half * v2
             expected = ((v1 + v2) / 2.0).clamp(-20.0, 20.0)
-            # Eq. 11 equivalence: (x_t - x_end) / (1 - t) == (v1 + v2) / 2
-            endpoint_form = ((noisy - x_end) / (1.0 - t_b)).clamp(-20.0, 20.0)
+            # Eq. 11 equivalence: (x_t - x_end) / (1 - t) == (v1 + v2) / 2.
+            # Checked in float64 to avoid float32 cancellation in x_t - x_end.
+            half_d = half.double()
+            x_end_d = noisy.double() + half_d * v1.double() + half_d * v2.double()
+            endpoint_form = ((noisy.double() - x_end_d) / (1.0 - t_b.double())).clamp(-20.0, 20.0)
         self.assertTrue(torch.equal(target, expected))
-        self.assertTrue(torch.allclose(target, endpoint_form, atol=1e-5))
+        self.assertTrue(torch.allclose(target.double(), endpoint_form, atol=1e-6))
 
     def test_fm_prob_one_reproduces_plain_loss_at_init(self):
         plain = make_head(seed=0)
