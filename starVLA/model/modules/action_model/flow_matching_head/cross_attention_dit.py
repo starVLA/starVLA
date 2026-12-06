@@ -79,7 +79,9 @@ class BasicTransformerBlock(nn.Module):
         attention_bias: bool = False,
         upcast_attention: bool = False,
         norm_elementwise_affine: bool = True,
-        norm_type: str = "layer_norm",  # 'layer_norm', 'ada_norm', 'ada_norm_zero', 'ada_norm_single', 'ada_norm_continuous', 'layer_norm_i2vgen'
+        # norm_type options: 'layer_norm', 'ada_norm', 'ada_norm_zero', 'ada_norm_single',
+        # 'ada_norm_continuous', 'layer_norm_i2vgen'
+        norm_type: str = "layer_norm",
         norm_eps: float = 1e-5,
         final_dropout: bool = False,
         attention_type: str = "default",
@@ -188,8 +190,9 @@ class BasicTransformerBlock(nn.Module):
 class DiT(ModelMixin, ConfigMixin):
     _supports_gradient_checkpointing = True
 
-    # register_to_config auto-registers constructor params into config, enabling access via self.config.xxx instead of self.xxx
-    @register_to_config  # Registers passed params to config. TODO: replace with our singleton pattern, implement a mergeable @merge_param_config
+    # register_to_config auto-registers constructor params into config (self.config.xxx)
+    # TODO: replace with our singleton pattern, implement a mergeable @merge_param_config
+    @register_to_config
     def __init__(
         self,
         num_attention_heads: int = 8,
@@ -279,9 +282,14 @@ class DiT(ModelMixin, ConfigMixin):
         return_all_hidden_states: bool = False,
         encoder_attention_mask=None,
         return_pre_output: bool = False,
+        extra_temb: Optional[torch.Tensor] = None,
     ):
         # Encode timesteps
         temb = self.timestep_encoder(timestep)
+        # Optional additive time conditioning (e.g. SnapFlow destination-time
+        # projection); None keeps the original path unchanged.
+        if extra_temb is not None:
+            temb = temb + extra_temb.to(temb.dtype)
 
         # Process through transformer blocks - single pass through the blocks
         hidden_states = hidden_states.contiguous()
@@ -392,7 +400,7 @@ class SelfAttentionTransformer(ModelMixin, ConfigMixin):
         all_hidden_states = [hidden_states]
 
         # Process through transformer blocks
-        for idx, block in enumerate(self.transformer_blocks):
+        for _idx, block in enumerate(self.transformer_blocks):
             hidden_states = block(hidden_states)
             all_hidden_states.append(hidden_states)
 

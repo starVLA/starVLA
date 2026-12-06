@@ -19,7 +19,8 @@ from starVLA.model.modules.action_model.flow_matching_head.action_encoder import
 )
 from starVLA.model.modules.action_model.flow_matching_head.cross_attention_dit import DiT
 
-# TODO try to meger DiT Modules with follow_match_head, they are just the same arch, but diff loss, use diffusers package will be simple
+# TODO try to meger DiT Modules with follow_match_head, they are just the same arch, but diff loss,
+# use diffusers package will be simple
 
 
 class CategorySpecificLinear(nn.Module):
@@ -161,6 +162,34 @@ class FlowmatchingActionHeadConfig(PretrainedConfig):
     noise_beta_alpha: float = field(default=1.5, metadata={"help": ""})
     noise_beta_beta: float = field(default=1.0, metadata={"help": ""})
     noise_s: float = field(default=0.999, metadata={"help": "Flow matching noise Beta distribution s."})
+    time_sampler: str = field(
+        default="beta",
+        metadata={
+            "help": (
+                "Training-time distribution: 'beta' (default, Beta(noise_beta_alpha, noise_beta_beta)) "
+                "or 'noise_shift' (t = u / (1 + (alpha - 1)(1 - u)), u ~ U[0,1], shifted toward the "
+                "noise end t=0; arXiv:2606.05737)."
+            )
+        },
+    )
+    noise_shift_alpha: float = field(
+        default=4.0, metadata={"help": "Shift strength for time_sampler='noise_shift' (>= 1; 1 = uniform)."}
+    )
+    self_distill_weight: float = field(
+        default=0.0,
+        metadata={
+            "help": (
+                "Loss weight lambda on SnapFlow shortcut samples (arXiv:2604.05656). "
+                "0 (default) disables self-distillation and keeps the plain flow-matching head."
+            )
+        },
+    )
+    self_distill_fm_prob: float = field(
+        default=0.5, metadata={"help": "Probability alpha that a sample uses the flow-matching branch (s=t)."}
+    )
+    self_distill_target_clip: float = field(
+        default=20.0, metadata={"help": "Absolute clip applied to the two-step Euler shortcut target."}
+    )
     num_timestep_buckets: int = field(default=1000, metadata={"help": "Number of timestep discretization buckets."})
     num_inference_timesteps: int = field(
         default=None,
@@ -243,7 +272,7 @@ class FlowmatchingActionHead(nn.Module):
         # ------------------------------------------------------------------
         # Inference denoising steps
         #   num_inference_timesteps: Euler steps during predict_action().
-        #   Typically 4–10; fewer = faster but less accurate.
+        #   Typically 4-10; fewer = faster but less accurate.
         # ------------------------------------------------------------------
         self.num_inference_timesteps = config.num_inference_timesteps
 
@@ -293,7 +322,7 @@ class FlowmatchingActionHead(nn.Module):
 
         # ------------------------------------------------------------------
         # Flow-matching noise schedule (Beta distribution)
-        #   noise_beta_alpha / noise_beta_beta: Beta(α, β) shape params.
+        #   noise_beta_alpha / noise_beta_beta: Beta(alpha, beta) shape params.
         #   noise_s: upper-clip of the sampled value so t ∈ [0, noise_s].
         #   num_timestep_buckets: discretise continuous t into N buckets for
         #     the timestep encoder inside DiT.
@@ -302,12 +331,113 @@ class FlowmatchingActionHead(nn.Module):
         self.num_timestep_buckets = config.num_timestep_buckets
         self.config = config
 
+        # ------------------------------------------------------------------
+        # Few-step / one-step options (opt-in; defaults reproduce the plain
+        # flow-matching head exactly).
+        #   time_sampler="noise_shift": bias training time toward the noise
+        #     end t=0 (arXiv:2606.05737).
+        #   self_distill_weight>0: SnapFlow self-distillation (arXiv:2604.05656)
+        #     with a zero-initialised destination-time projection, so the
+        #     pretrained predictor is unchanged at initialisation.
+        # ------------------------------------------------------------------
+        self.time_sampler = getattr(config, "time_sampler", "beta")
+        if self.time_sampler not in ("beta", "noise_shift"):
+            raise ValueError(f"time_sampler must be 'beta' or 'noise_shift', got {self.time_sampler!r}")
+        self.noise_shift_alpha = float(getattr(config, "noise_shift_alpha", 4.0))
+        if self.time_sampler == "noise_shift" and self.noise_shift_alpha < 1.0:
+            raise ValueError(f"noise_shift_alpha must be >= 1, got {self.noise_shift_alpha}")
+        self.self_distill_weight = float(getattr(config, "self_distill_weight", 0.0))
+        self.self_distill_fm_prob = float(getattr(config, "self_distill_fm_prob", 0.5))
+        self.self_distill_target_clip = float(getattr(config, "self_distill_target_clip", 20.0))
+        if self.self_distill_weight > 0:
+            self.dest_time_proj = nn.Linear(self.model.timestep_encoder.time_proj.num_channels, self.model.inner_dim)
+            nn.init.zeros_(self.dest_time_proj.weight)
+            nn.init.zeros_(self.dest_time_proj.bias)
+
     def sample_time(self, batch_size, device, dtype):
+        if self.time_sampler == "noise_shift":
+            # t=0 is pure noise in this head; the shift moves mass toward 0.
+            u = torch.rand(batch_size, device=device, dtype=dtype)
+            alpha = self.noise_shift_alpha
+            return u / (1.0 + (alpha - 1.0) * (1.0 - u))
         sample = self.beta_dist.sample([batch_size]).to(device, dtype=dtype).clamp(max=self.config.noise_s)
         return (self.config.noise_s - sample) / self.config.noise_s
 
     def prepare_input(self, batch: dict) -> BatchFeature:
         return BatchFeature(data=batch)
+
+    def _predict_velocity(
+        self,
+        actions,
+        t_discretized,
+        vl_embs,
+        state_features,
+        encoder_attention_mask,
+        dest_discretized=None,
+    ):
+        """One action-expert evaluation: embed (noised) actions at time t and decode a velocity.
+
+        dest_discretized optionally conditions the network on a destination time
+        (SnapFlow); None keeps the plain flow-matching path.
+        """
+        action_features = self.action_encoder(actions, t_discretized)
+        # Maybe add position embedding.
+        if self.config.add_pos_embed:
+            pos_ids = torch.arange(action_features.shape[1], dtype=torch.long, device=actions.device)
+            pos_embs = self.position_embedding(pos_ids).unsqueeze(0)
+            action_features = action_features + pos_embs
+
+        # state and action embedding along sequence dimension.
+        future_tokens = self.future_tokens.weight.unsqueeze(0).expand(vl_embs.shape[0], -1, -1)
+        sa_embs = (
+            torch.cat((state_features, future_tokens, action_features), dim=1)
+            if state_features is not None
+            else torch.cat((future_tokens, action_features), dim=1)
+        )
+
+        extra_temb = None
+        if dest_discretized is not None:
+            basis = self.model.timestep_encoder.time_proj(dest_discretized).to(dtype=self.dest_time_proj.weight.dtype)
+            extra_temb = self.dest_time_proj(basis)
+
+        model_output = self.model(
+            hidden_states=sa_embs,
+            encoder_hidden_states=vl_embs,
+            encoder_attention_mask=encoder_attention_mask,
+            timestep=t_discretized,
+            extra_temb=extra_temb,
+        )
+        pred = self.action_decoder(model_output)
+        return pred[:, -actions.shape[1] :]
+
+    def _shortcut_target(self, noisy_trajectory, t, t_discretized, vl_embs, state_features, encoder_attention_mask):
+        """SnapFlow two-step Euler target (Eqs. 9-11), mapped to this head's time convention.
+
+        The paper integrates from t=1 (noise) to s=0 (clean); here t=0 is noise
+        and t=1 is clean, so the two half-steps advance by (1 - t) / 2 each and
+        the shortcut target is the average of the two stop-gradient velocities.
+        """
+        with torch.no_grad():
+            v1 = self._predict_velocity(
+                noisy_trajectory,
+                t_discretized,
+                vl_embs,
+                state_features,
+                encoder_attention_mask,
+                dest_discretized=t_discretized,
+            )
+            half = (1.0 - t) / 2.0
+            x_mid = noisy_trajectory + half * v1
+            t_mid_discretized = ((t[:, 0, 0] + half[:, 0, 0]) * self.num_timestep_buckets).long()
+            v2 = self._predict_velocity(
+                x_mid,
+                t_mid_discretized,
+                vl_embs,
+                state_features,
+                encoder_attention_mask,
+                dest_discretized=t_mid_discretized,
+            )
+            return ((v1 + v2) / 2.0).clamp(-self.self_distill_target_clip, self.self_distill_target_clip)
 
     def forward(
         self, vl_embs: torch.Tensor, actions: torch.Tensor, state: torch.Tensor = None, encoder_attention_mask=None
@@ -328,35 +458,35 @@ class FlowmatchingActionHead(nn.Module):
 
         # Convert (continuous) t -> discrete if needed
         t_discretized = (t[:, 0, 0] * self.num_timestep_buckets).long()
-        action_features = self.action_encoder(noisy_trajectory, t_discretized)
 
         # embed state
         state_features = self.state_encoder(state) if state is not None else None
 
-        # Maybe add position embedding.
-        if self.config.add_pos_embed:
-            pos_ids = torch.arange(action_features.shape[1], dtype=torch.long, device=device)
-            pos_embs = self.position_embedding(pos_ids).unsqueeze(0)
-            action_features = action_features + pos_embs
+        if self.self_distill_weight > 0:
+            # SnapFlow Eq. 12: per sample, destination = source (FM branch,
+            # weight 1) with probability alpha, else destination = clean end
+            # (shortcut branch, weight lambda).
+            fm_mask = torch.rand(actions.shape[0], device=device) < self.self_distill_fm_prob
+            shortcut_target = self._shortcut_target(
+                noisy_trajectory, t, t_discretized, vl_embs, state_features, encoder_attention_mask
+            )
+            dest = torch.where(fm_mask, t[:, 0, 0], torch.ones_like(t[:, 0, 0]))
+            dest_discretized = (dest * self.num_timestep_buckets).long()
+            pred_actions = self._predict_velocity(
+                noisy_trajectory,
+                t_discretized,
+                vl_embs,
+                state_features,
+                encoder_attention_mask,
+                dest_discretized=dest_discretized,
+            )
+            target = torch.where(fm_mask[:, None, None], velocity, shortcut_target)
+            weight = torch.where(fm_mask, 1.0, self.self_distill_weight)
+            return (weight[:, None, None] * (pred_actions - target) ** 2).mean()
 
-        # state and action embedding along sequence dimension.
-        future_tokens = self.future_tokens.weight.unsqueeze(0).expand(vl_embs.shape[0], -1, -1)
-        sa_embs = (
-            torch.cat((state_features, future_tokens, action_features), dim=1)
-            if state_features is not None
-            else torch.cat((future_tokens, action_features), dim=1)
+        pred_actions = self._predict_velocity(
+            noisy_trajectory, t_discretized, vl_embs, state_features, encoder_attention_mask
         )
-
-        # Join VLM features with state and action embedding along sequence dimension.
-        model_output = self.model(
-            hidden_states=sa_embs,
-            encoder_hidden_states=vl_embs,
-            encoder_attention_mask=encoder_attention_mask,
-            timestep=t_discretized,
-            return_all_hidden_states=False,  # NOTE (YL): not using flare now
-        )
-        pred = self.action_decoder(model_output)
-        pred_actions = pred[:, -actions.shape[1] :]
 
         # Slice out only the action portion of pred and target.
         loss = ((pred_actions - velocity) ** 2).mean()
@@ -390,35 +520,44 @@ class FlowmatchingActionHead(nn.Module):
 
             # Embed noised action trajectory.
             timesteps_tensor = torch.full(size=(batch_size,), fill_value=t_discretized, device=device)
-            action_features = self.action_encoder(actions, timesteps_tensor)
-            # Maybe add position embedding.
-            if self.config.add_pos_embed:
-                pos_ids = torch.arange(action_features.shape[1], dtype=torch.long, device=device)
-                pos_embs = self.position_embedding(pos_ids).unsqueeze(0)
-                action_features = action_features + pos_embs
 
-            # Join vision, language, state and action embedding along sequence dimension.
-            future_tokens = self.future_tokens.weight.unsqueeze(0).expand(vl_embs.shape[0], -1, -1)
-            sa_embs = (
-                torch.cat((state_features, future_tokens, action_features), dim=1)
-                if state_features is not None
-                else torch.cat((future_tokens, action_features), dim=1)
+            dest_discretized = None
+            if self.self_distill_weight > 0:
+                # 1-NFE uses the shortcut mode (destination = clean end, t=1);
+                # multi-step Euler keeps the local FM mode (destination = source),
+                # following SnapFlow Appendix H.
+                dest_cont = 1.0 if num_steps == 1 else t_cont
+                dest_discretized = torch.full(
+                    size=(batch_size,), fill_value=int(dest_cont * self.num_timestep_buckets), device=device
+                )
+
+            pred_velocity = self._predict_velocity(
+                actions,
+                timesteps_tensor,
+                vl_embs,
+                state_features,
+                encoder_attention_mask,
+                dest_discretized=dest_discretized,
             )
-
-            # Run model forward.
-            model_output = self.model(
-                hidden_states=sa_embs,
-                encoder_hidden_states=vl_embs,
-                encoder_attention_mask=encoder_attention_mask,
-                timestep=timesteps_tensor,
-            )
-            pred = self.action_decoder(model_output)
-
-            pred_velocity = pred[:, -self.action_horizon :]
 
             # Update actions using euler integration.
             actions = actions + dt * pred_velocity
         return actions
+
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+    ):
+        # Checkpoints trained before self-distillation existed have no
+        # dest_time_proj entries; fill them with their zero initialisation so
+        # strict loading succeeds when the option is enabled on top of them.
+        if self.self_distill_weight > 0:
+            for name in ("weight", "bias"):
+                key = prefix + "dest_time_proj." + name
+                if key not in state_dict:
+                    state_dict[key] = torch.zeros_like(getattr(self.dest_time_proj, name))
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
 
     @property
     def device(self):
