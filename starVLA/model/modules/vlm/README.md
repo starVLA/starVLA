@@ -34,6 +34,8 @@ vlm = get_vlm_model(config)  # Dispatches on config.framework.qwenvl.base_vlm
 | `Gemma4.py` | `_Gemma4_VL_Interface` | Gemma-4 (E2B, etc.) |
 | `Molmo2.py` | `_Molmo2_VL_Interface` | AllenAI Molmo2 (4B / 8B / O-7B / VideoPoint-4B) |
 | `MiniCPM_V.py` | `_MiniCPM_VL_Interface` | OpenBMB MiniCPM-V 4.6 |
+| `InternVL3_5.py` | `_InternVL3_5_VL_Interface` | OpenGVLab InternVL3.5 (HF format, 1B / 2B / 4B / ...) |
+| `SmolVLM2.py` | `_SmolVLM2_VL_Interface` | HuggingFaceTB SmolVLM2 (500M / 2.2B, Idefics3 architecture) |
 
 ## Relationship with World Model
 

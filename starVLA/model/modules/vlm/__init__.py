@@ -36,6 +36,14 @@ def get_vlm_model(config):
         from starVLA.model.modules.vlm.CosmosReason2 import _CosmosReason2_Interface
 
         return _CosmosReason2_Interface(config)
+    elif "internvl" in vlm_name.lower():
+        from .InternVL3_5 import _InternVL3_5_VL_Interface
+
+        return _InternVL3_5_VL_Interface(config)
+    elif "smolvlm" in vlm_name.lower():
+        from .SmolVLM2 import _SmolVLM2_VL_Interface
+
+        return _SmolVLM2_VL_Interface(config)
     elif "egovla" in vlm_name.lower() or "ego_vla" in vlm_name.lower() or "vila" in vlm_name.lower():
         # EgoVLA (VILA): SigLIP-384 + Qwen2-1.5B + mlp_downsample projector.
         from starVLA.model.modules.vlm.VILA import _EgoVLA_VILA_Interface
