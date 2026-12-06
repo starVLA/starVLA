@@ -24,7 +24,7 @@ class InternVL_PI(Qwen_PI):
     InternVL3.5 + layer-wise flow-matching DiT action head.
 
     InternVL3.5 exposes the text tower's `hidden_size` / `num_hidden_layers`
-    through `text_config` (e.g. 896 / 24 for the 1B variant); `Qwen_PI` reads
+    through `text_config` (e.g. 1024 / 28 for the 1B variant); `Qwen_PI` reads
     those values from the wrapper at runtime and aligns the layer-wise DiT
     config automatically, so all InternVL3.5 sizes work without extra config.
     """

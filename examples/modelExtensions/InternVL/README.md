@@ -68,8 +68,8 @@ Mirrors the MiniCPM / Gemma4 integration pattern:
 
 ## Notes
 
-- The wrapper surfaces `text_config.hidden_size` / `num_hidden_layers` (e.g. 896 / 24 for the 1B variant);
+- The wrapper surfaces `text_config.hidden_size` / `num_hidden_layers` (e.g. 1024 / 28 for the 1B variant);
   `QwenPI` auto-populates the layer-wise DiT hidden size and depth from the loaded VLM, so all sizes work.
-- Images go through InternVL's native dynamic tiling; a 224×224 view becomes 1 tile + thumbnail
-  (512 image tokens per view with the default processor).
+- Images go through InternVL's native dynamic tiling; a 224×224 view becomes a single 448×448 tile
+  (256 image tokens per view with the default processor).
 - `sdpa` is the default attention implementation for portability; use `ATTN=flash_attention_2` only if your environment supports it.
