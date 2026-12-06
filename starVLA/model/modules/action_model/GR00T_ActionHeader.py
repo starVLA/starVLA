@@ -1,4 +1,6 @@
-# Copyright 2025 NVIDIA Corp. and affiliates. All rights reserved.
+# Copyright 2025-26 NVIDIA Corp. and affiliates. All rights reserved.
+# Modified by [Jiajun Fu / Tsinghua University] in [2026].
+# Modification: [extend the shared GR00T head with configurable capabilities].
 # Modified by [Junqiu YU/ Fudan University] in [2025].
 # Modification: [rm and add some connect adapter to match with starVLA, e.g., "rm "].
 # Action repeat is inspired by CogACT
@@ -17,7 +19,10 @@ from starVLA.model.modules.action_model.flow_matching_head.action_encoder import
     SinusoidalPositionalEncoding,
     swish,
 )
-from starVLA.model.modules.action_model.flow_matching_head.cross_attention_dit import DiT
+from starVLA.model.modules.action_model.flow_matching_head.cross_attention_dit import (
+    DiT,
+    SelfAttentionTransformer,
+)
 
 # TODO try to meger DiT Modules with follow_match_head, they are just the same arch, but diff loss,
 # use diffusers package will be simple
@@ -205,7 +210,20 @@ class FlowmatchingActionHeadConfig(PretrainedConfig):
 
     freeze_decode_layer: bool = field(default=False)
     expand_batch: int = field(default=None)
+    use_multi_embodiment: bool = field(default=False)
+    use_alternate_vl_dit: bool = field(default=False)
+    attend_text_every_n_blocks: int = field(default=2)
+    use_encoder_attention_mask: bool = field(default=True)
     use_vlln: bool = field(default=True)
+    use_vl_layernorm: bool = field(default=False)
+    use_vl_self_attention: bool = field(default=False)
+    freeze_projector: bool = field(default=False)
+    freeze_diffusion_model: bool = field(default=False)
+    use_future_tokens: bool = field(default=True)
+    state_history_length: int = field(default=1)
+    state_dropout_prob: float = field(default=0.0)
+    time_sampling: str = field(default="clipped_beta")
+    tune_vlln: bool = field(default=True)
 
     vl_self_attention_cfg: dict = field(default=None)
     num_target_vision_tokens: int = field(default=32, metadata={"help": "Number of target vision tokens."})
@@ -249,6 +267,9 @@ class FlowmatchingActionHead(nn.Module):
 
         diffusion_model_cfg = config.diffusion_model_cfg
         diffusion_model_cfg = {**action_model_cfg, **diffusion_model_cfg}
+        for capability in ("use_alternate_vl_dit", "attend_text_every_n_blocks", "use_encoder_attention_mask"):
+            if hasattr(config, capability):
+                diffusion_model_cfg[capability] = getattr(config, capability)
         self.model = DiT(**diffusion_model_cfg)
 
         # ------------------------------------------------------------------
@@ -283,33 +304,66 @@ class FlowmatchingActionHead(nn.Module):
         # ------------------------------------------------------------------
         self.hidden_size = config.hidden_size
 
+        # Multiple state frames are flattened into one conditioning token before encoding.
+        self.state_history_length = getattr(config, "state_history_length", 1)
+        self.state_dropout_prob = getattr(config, "state_dropout_prob", 0.0)
+        self.time_sampling = getattr(config, "time_sampling", "clipped_beta")
+        if self.time_sampling not in ("clipped_beta", "scaled_beta"):
+            raise ValueError(f"Unknown time sampling: {self.time_sampling}")
+        # GR00T N1.7 uses embodiment-specific state/action encoders and action decoders.
+        self.use_multi_embodiment = getattr(config, "use_multi_embodiment", False)
+        mlp_class = CategorySpecificMLP if self.use_multi_embodiment else MLP
+        mlp_kwargs = {"num_categories": config.max_num_embodiments} if self.use_multi_embodiment else {}
+        action_encoder_class = MultiEmbodimentActionEncoder if self.use_multi_embodiment else ActionEncoder
         self.state_encoder = (
-            MLP(
-                input_dim=config.state_dim,
+            mlp_class(
+                input_dim=config.state_dim * self.state_history_length,
                 hidden_dim=self.hidden_size,
                 output_dim=self.input_embedding_dim,
+                **mlp_kwargs,
             )
             if config.state_dim
             else None
         )
 
-        self.action_encoder = ActionEncoder(
+        self.action_encoder = action_encoder_class(
             action_dim=config.action_dim,
             hidden_size=self.input_embedding_dim,
+            **({"num_embodiments": config.max_num_embodiments} if self.use_multi_embodiment else {}),
         )
-        self.action_decoder = MLP(
+        self.action_decoder = mlp_class(
             input_dim=self.model.config.output_dim,
             hidden_dim=self.hidden_size,
             output_dim=self.action_dim,
+            **mlp_kwargs,
         )
+
+        # GR00T N1.7 refines VLM features with LayerNorm and self-attention before DiT conditioning.
+        self.vlln = (
+            nn.LayerNorm(diffusion_model_cfg["cross_attention_dim"])
+            if getattr(config, "use_vl_layernorm", False)
+            else nn.Identity()
+        )
+        vl_self_attention_cfg = getattr(config, "vl_self_attention_cfg", None)
+        if (
+            getattr(config, "use_vl_self_attention", False)
+            and vl_self_attention_cfg
+            and vl_self_attention_cfg.get("num_layers", 0) > 0
+        ):
+            self.vl_self_attention = SelfAttentionTransformer(**vl_self_attention_cfg)
+        else:
+            self.vl_self_attention = nn.Identity()
 
         # ------------------------------------------------------------------
         # future_tokens: learnable query tokens prepended before the action
         #   sequence so the DiT has dedicated "planning" slots.
         #   num_target_vision_tokens controls how many such tokens are added.
         # ------------------------------------------------------------------
-        self.future_tokens = nn.Embedding(config.num_target_vision_tokens, self.input_embedding_dim)
-        nn.init.normal_(self.future_tokens.weight, mean=0.0, std=0.02)
+        num_target_vision_tokens = getattr(config, "num_target_vision_tokens", 32)
+        self.future_tokens = None
+        if getattr(config, "use_future_tokens", True):
+            self.future_tokens = nn.Embedding(num_target_vision_tokens, self.input_embedding_dim)
+            nn.init.normal_(self.future_tokens.weight, mean=0.0, std=0.02)
 
         # ------------------------------------------------------------------
         # Positional embedding over the action sequence
@@ -330,6 +384,24 @@ class FlowmatchingActionHead(nn.Module):
         self.beta_dist = Beta(config.noise_beta_alpha, config.noise_beta_beta)
         self.num_timestep_buckets = config.num_timestep_buckets
         self.config = config
+
+        self.tune_projector = not getattr(config, "freeze_projector", False)
+        self.tune_diffusion_model = not getattr(config, "freeze_diffusion_model", False)
+        self.tune_vlln = getattr(config, "tune_vlln", True)
+        if not self.tune_projector:
+            if self.state_encoder is not None:
+                self.state_encoder.requires_grad_(False)
+            self.action_encoder.requires_grad_(False)
+            self.action_decoder.requires_grad_(False)
+            if self.future_tokens is not None:
+                self.future_tokens.requires_grad_(False)
+            if self.config.add_pos_embed:
+                self.position_embedding.requires_grad_(False)
+        if not self.tune_diffusion_model:
+            self.model.requires_grad_(False)
+        if not self.tune_vlln:
+            self.vlln.requires_grad_(False)
+            self.vl_self_attention.requires_grad_(False)
 
         # ------------------------------------------------------------------
         # Few-step / one-step options (opt-in; defaults reproduce the plain
@@ -360,7 +432,11 @@ class FlowmatchingActionHead(nn.Module):
             u = torch.rand(batch_size, device=device, dtype=dtype)
             alpha = self.noise_shift_alpha
             return u / (1.0 + (alpha - 1.0) * (1.0 - u))
-        sample = self.beta_dist.sample([batch_size]).to(device, dtype=dtype).clamp(max=self.config.noise_s)
+        sample = self.beta_dist.sample([batch_size]).to(device, dtype=dtype)
+        # GR00T N1.7 scales the inverted Beta sample; clipped_beta retains the original schedule.
+        if self.time_sampling == "scaled_beta":
+            return (1 - sample) * self.config.noise_s
+        sample = sample.clamp(max=self.config.noise_s)
         return (self.config.noise_s - sample) / self.config.noise_s
 
     def prepare_input(self, batch: dict) -> BatchFeature:
@@ -374,13 +450,18 @@ class FlowmatchingActionHead(nn.Module):
         state_features,
         encoder_attention_mask,
         dest_discretized=None,
+        embodiment_id=None,
+        image_mask=None,
     ):
         """One action-expert evaluation: embed (noised) actions at time t and decode a velocity.
 
         dest_discretized optionally conditions the network on a destination time
         (SnapFlow); None keeps the plain flow-matching path.
         """
-        action_features = self.action_encoder(actions, t_discretized)
+        if self.use_multi_embodiment:
+            action_features = self.action_encoder(actions, t_discretized, embodiment_id)
+        else:
+            action_features = self.action_encoder(actions, t_discretized)
         # Maybe add position embedding.
         if self.config.add_pos_embed:
             pos_ids = torch.arange(action_features.shape[1], dtype=torch.long, device=actions.device)
@@ -388,7 +469,11 @@ class FlowmatchingActionHead(nn.Module):
             action_features = action_features + pos_embs
 
         # state and action embedding along sequence dimension.
-        future_tokens = self.future_tokens.weight.unsqueeze(0).expand(vl_embs.shape[0], -1, -1)
+        future_tokens = (
+            self.future_tokens.weight.unsqueeze(0).expand(vl_embs.shape[0], -1, -1)
+            if self.future_tokens is not None
+            else action_features.new_empty((vl_embs.shape[0], 0, self.input_embedding_dim))
+        )
         sa_embs = (
             torch.cat((state_features, future_tokens, action_features), dim=1)
             if state_features is not None
@@ -406,11 +491,25 @@ class FlowmatchingActionHead(nn.Module):
             encoder_attention_mask=encoder_attention_mask,
             timestep=t_discretized,
             extra_temb=extra_temb,
+            image_mask=image_mask,
         )
-        pred = self.action_decoder(model_output)
+        if self.use_multi_embodiment:
+            pred = self.action_decoder(model_output, embodiment_id)
+        else:
+            pred = self.action_decoder(model_output)
         return pred[:, -actions.shape[1] :]
 
-    def _shortcut_target(self, noisy_trajectory, t, t_discretized, vl_embs, state_features, encoder_attention_mask):
+    def _shortcut_target(
+        self,
+        noisy_trajectory,
+        t,
+        t_discretized,
+        vl_embs,
+        state_features,
+        encoder_attention_mask,
+        embodiment_id=None,
+        image_mask=None,
+    ):
         """SnapFlow two-step Euler target (Eqs. 9-11), mapped to this head's time convention.
 
         The paper integrates from t=1 (noise) to s=0 (clean); here t=0 is noise
@@ -425,6 +524,8 @@ class FlowmatchingActionHead(nn.Module):
                 state_features,
                 encoder_attention_mask,
                 dest_discretized=t_discretized,
+                embodiment_id=embodiment_id,
+                image_mask=image_mask,
             )
             half = (1.0 - t) / 2.0
             x_mid = noisy_trajectory + half * v1
@@ -436,17 +537,52 @@ class FlowmatchingActionHead(nn.Module):
                 state_features,
                 encoder_attention_mask,
                 dest_discretized=t_mid_discretized,
+                embodiment_id=embodiment_id,
+                image_mask=image_mask,
             )
             return ((v1 + v2) / 2.0).clamp(-self.self_distill_target_clip, self.self_distill_target_clip)
 
     def forward(
-        self, vl_embs: torch.Tensor, actions: torch.Tensor, state: torch.Tensor = None, encoder_attention_mask=None
+        self,
+        vl_embs: torch.Tensor,
+        actions: torch.Tensor,
+        state: torch.Tensor = None,
+        encoder_attention_mask=None,
+        *,
+        embodiment_id=None,
+        image_mask=None,
+        action_mask=None,
     ):
         """
         vl_embs: shape (B, seq_length, feature_dim)
         actions: shape (B, action_horizon, action_dim)
         """
         device = vl_embs.device
+        if self.use_multi_embodiment and embodiment_id is None:
+            raise ValueError("Multi-embodiment encoders require embodiment_id")
+        if action_mask is not None and action_mask.shape != actions.shape:
+            raise ValueError("action_mask must have the same shape as actions")
+        # Keep frozen modules in eval mode after the trainer calls model.train().
+        if self.training:
+            if not self.tune_projector:
+                if self.state_encoder is not None:
+                    self.state_encoder.eval()
+                self.action_encoder.eval()
+                self.action_decoder.eval()
+                if self.future_tokens is not None:
+                    self.future_tokens.eval()
+                if self.config.add_pos_embed:
+                    self.position_embedding.eval()
+            if not self.tune_diffusion_model:
+                self.model.eval()
+            if not self.tune_vlln:
+                self.vlln.eval()
+                self.vl_self_attention.eval()
+        vl_embs = self.vl_self_attention(self.vlln(vl_embs))
+        state_dropout_mask = None
+        if self.training and self.state_dropout_prob > 0 and state is not None:
+            # Native dropout samples before the action noise; apply it after state encoding.
+            state_dropout_mask = torch.rand(state.shape[0], device=state.device) < self.state_dropout_prob
 
         # Embed noised action trajectory.
         noise = torch.randn(actions.shape, device=actions.device, dtype=actions.dtype)
@@ -460,7 +596,16 @@ class FlowmatchingActionHead(nn.Module):
         t_discretized = (t[:, 0, 0] * self.num_timestep_buckets).long()
 
         # embed state
-        state_features = self.state_encoder(state) if state is not None else None
+        if state is not None and self.state_history_length > 1:
+            if state.shape[1] != self.state_history_length:
+                raise ValueError("State history does not match the action head configuration")
+            state = state.reshape(state.shape[0], 1, -1)
+        if self.use_multi_embodiment:
+            state_features = self.state_encoder(state, embodiment_id) if state is not None else None
+        else:
+            state_features = self.state_encoder(state) if state is not None else None
+        if state_dropout_mask is not None:
+            state_features = state_features * (1 - state_dropout_mask[:, None, None].to(state_features.dtype))
 
         if self.self_distill_weight > 0:
             # SnapFlow Eq. 12: per sample, destination = source (FM branch,
@@ -468,7 +613,14 @@ class FlowmatchingActionHead(nn.Module):
             # (shortcut branch, weight lambda).
             fm_mask = torch.rand(actions.shape[0], device=device) < self.self_distill_fm_prob
             shortcut_target = self._shortcut_target(
-                noisy_trajectory, t, t_discretized, vl_embs, state_features, encoder_attention_mask
+                noisy_trajectory,
+                t,
+                t_discretized,
+                vl_embs,
+                state_features,
+                encoder_attention_mask,
+                embodiment_id=embodiment_id,
+                image_mask=image_mask,
             )
             dest = torch.where(fm_mask, t[:, 0, 0], torch.ones_like(t[:, 0, 0]))
             dest_discretized = (dest * self.num_timestep_buckets).long()
@@ -479,16 +631,28 @@ class FlowmatchingActionHead(nn.Module):
                 state_features,
                 encoder_attention_mask,
                 dest_discretized=dest_discretized,
+                embodiment_id=embodiment_id,
+                image_mask=image_mask,
             )
             target = torch.where(fm_mask[:, None, None], velocity, shortcut_target)
             weight = torch.where(fm_mask, 1.0, self.self_distill_weight)
             return (weight[:, None, None] * (pred_actions - target) ** 2).mean()
 
         pred_actions = self._predict_velocity(
-            noisy_trajectory, t_discretized, vl_embs, state_features, encoder_attention_mask
+            noisy_trajectory,
+            t_discretized,
+            vl_embs,
+            state_features,
+            encoder_attention_mask,
+            embodiment_id=embodiment_id,
+            image_mask=image_mask,
         )
 
         # Slice out only the action portion of pred and target.
+        # Average only over valid action entries when the framework padded the target.
+        if action_mask is not None:
+            loss = F.mse_loss(pred_actions, velocity, reduction="none") * action_mask
+            return loss.sum() / (action_mask.sum() + 1e-6)
         loss = ((pred_actions - velocity) ** 2).mean()
         return loss
 
@@ -498,7 +662,14 @@ class FlowmatchingActionHead(nn.Module):
         vl_embs: torch.Tensor,
         state: torch.Tensor = None,
         encoder_attention_mask=None,
+        *,
+        embodiment_id=None,
+        image_mask=None,
     ) -> torch.Tensor:
+        if self.use_multi_embodiment and embodiment_id is None:
+            raise ValueError("Multi-embodiment encoders require embodiment_id")
+        vl_embs = self.vl_self_attention(self.vlln(vl_embs))
+
         # Set initial actions as the sampled noise.
         batch_size = vl_embs.shape[0]
         device = vl_embs.device
@@ -511,7 +682,14 @@ class FlowmatchingActionHead(nn.Module):
         num_steps = self.num_inference_timesteps
         dt = 1.0 / num_steps
 
-        state_features = self.state_encoder(state) if state is not None else None
+        if state is not None and self.state_history_length > 1:
+            if state.shape[1] != self.state_history_length:
+                raise ValueError("State history does not match the action head configuration")
+            state = state.reshape(state.shape[0], 1, -1)
+        if self.use_multi_embodiment:
+            state_features = self.state_encoder(state, embodiment_id) if state is not None else None
+        else:
+            state_features = self.state_encoder(state) if state is not None else None
 
         # Run denoising steps.
         for t in range(num_steps):
@@ -538,6 +716,8 @@ class FlowmatchingActionHead(nn.Module):
                 state_features,
                 encoder_attention_mask,
                 dest_discretized=dest_discretized,
+                embodiment_id=embodiment_id,
+                image_mask=image_mask,
             )
 
             # Update actions using euler integration.
@@ -581,7 +761,36 @@ def get_action_model(config=None):
     return FlowmatchingActionHead(full_config=config)
 
 
-if __name__ == "__main__":
-    # TODO make each backbone.py can be debug independently
+def main():
+    """Debug the configured head without loading a vision-language backbone."""
+    import argparse
 
-    pass
+    from omegaconf import OmegaConf
+
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--config_yaml", required=True)
+    parser.add_argument("--device", default="cpu")
+    args = parser.parse_args()
+    head = get_action_model(OmegaConf.load(args.config_yaml)).to(args.device)
+    cfg = head.config
+    feature_dim = cfg.diffusion_model_cfg.cross_attention_dim
+    state_dim = cfg.state_dim
+    vl_embs = torch.randn(1, 4, feature_dim, device=args.device)
+    state = torch.randn(1, head.state_history_length, state_dim, device=args.device) if state_dim else None
+    actions = torch.randn(1, head.action_horizon, head.action_dim, device=args.device)
+    mask = torch.ones(1, 4, dtype=torch.bool, device=args.device)
+    kwargs = {}
+    if head.use_multi_embodiment:
+        kwargs["embodiment_id"] = torch.zeros(1, dtype=torch.long, device=args.device)
+    if head.model.config.use_alternate_vl_dit:
+        kwargs["image_mask"] = torch.tensor([[True, True, False, False]], device=args.device)
+    head.train()
+    loss = head(vl_embs, actions, state, mask, **kwargs)
+    loss.backward()
+    print(f"Differentiable loss: {loss.item()}")
+    head.eval()
+    print(f"Action shape: {tuple(head.predict_action(vl_embs, state, mask, **kwargs).shape)}")
+
+
+if __name__ == "__main__":
+    main()

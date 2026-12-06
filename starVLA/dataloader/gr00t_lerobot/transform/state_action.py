@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2025-26 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -12,6 +12,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+# Modified by [Jiajun Fu / Tsinghua University] in [2026].
+# Modification: [configurable clipping bounds and flat state/action transforms].
 
 import functools
 import random
@@ -83,36 +86,33 @@ class RotationTransform:
         return x
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        assert isinstance(
-            x, torch.Tensor
-        ), f"Unexpected input type: {type(x)}. Expected type: {torch.Tensor}"
+        assert isinstance(x, torch.Tensor), f"Unexpected input type: {type(x)}. Expected type: {torch.Tensor}"
         return self._apply_funcs(x, self.forward_funcs)
 
     def inverse(self, x: torch.Tensor) -> torch.Tensor:
-        assert isinstance(
-            x, torch.Tensor
-        ), f"Unexpected input type: {type(x)}. Expected type: {torch.Tensor}"
+        assert isinstance(x, torch.Tensor), f"Unexpected input type: {type(x)}. Expected type: {torch.Tensor}"
         return self._apply_funcs(x, self.inverse_funcs)
 
 
 class Normalizer:
     valid_modes = ["q99", "mean_std", "min_max", "binary"]
 
-    def __init__(self, mode: str, statistics: dict, binary_threshold: float = 0.5):
+    def __init__(self, mode: str, statistics: dict, binary_threshold: float = 0.5, *, clip_range="default"):
         self.mode = mode
         self.statistics = statistics
         self.binary_threshold = binary_threshold
         for key, value in self.statistics.items():
             self.statistics[key] = torch.tensor(value)
+        if clip_range == "default":
+            clip_range = (-2.2, 2.2) if mode == "q99" else None
+        self.clip_range = clip_range
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        assert isinstance(
-            x, torch.Tensor
-        ), f"Unexpected input type: {type(x)}. Expected type: {torch.Tensor}"
+        assert isinstance(x, torch.Tensor), f"Unexpected input type: {type(x)}. Expected type: {torch.Tensor}"
 
         # Normalize the tensor
         if self.mode == "q99":
-            # Range of q99 is [-1, 1]
+            # Map q01 and q99 to -1 and 1 before clipping.
             q01 = self.statistics["q01"].to(x.dtype)
             q99 = self.statistics["q99"].to(x.dtype)
 
@@ -123,16 +123,11 @@ class Normalizer:
 
             # Normalize the values where q01 != q99
             # Formula: 2 * (x - q01) / (q99 - q01) - 1
-            normalized[..., mask] = (x[..., mask] - q01[..., mask]) / (
-                q99[..., mask] - q01[..., mask]
-            )
+            normalized[..., mask] = (x[..., mask] - q01[..., mask]) / (q99[..., mask] - q01[..., mask])
             normalized[..., mask] = 2 * normalized[..., mask] - 1
 
             # Set the normalized values to the original values where q01 == q99
             normalized[..., ~mask] = x[..., ~mask].to(x.dtype)
-
-            # Clip the normalized values to be between -1 and 1
-            normalized = torch.clamp(normalized, -2.2, 2.2)
 
         elif self.mode == "mean_std":
             # Range of mean_std is not fixed, but can be positive or negative
@@ -163,9 +158,7 @@ class Normalizer:
 
             # Normalize the values where min != max
             # Formula: 2 * (x - min) / (max - min) - 1
-            normalized[..., mask] = (x[..., mask] - min[..., mask]) / (
-                max[..., mask] - min[..., mask]
-            )
+            normalized[..., mask] = (x[..., mask] - min[..., mask]) / (max[..., mask] - min[..., mask])
             normalized[..., mask] = 2 * normalized[..., mask] - 1
 
             # Set the normalized values to the original values where min == max
@@ -189,12 +182,12 @@ class Normalizer:
         else:
             raise ValueError(f"Invalid normalization mode: {self.mode}")
 
+        if self.clip_range is not None:
+            normalized = torch.clamp(normalized, *self.clip_range)
         return normalized
 
     def inverse(self, x: torch.Tensor) -> torch.Tensor:
-        assert isinstance(
-            x, torch.Tensor
-        ), f"Unexpected input type: {type(x)}. Expected type: {torch.Tensor}"
+        assert isinstance(x, torch.Tensor), f"Unexpected input type: {type(x)}. Expected type: {torch.Tensor}"
         if self.mode == "q99":
             q01 = self.statistics["q01"].to(x.dtype)
             q99 = self.statistics["q99"].to(x.dtype)
@@ -218,9 +211,7 @@ class StateActionToTensor(InvertibleModalityTransform):
     Transforms states and actions to tensors.
     """
 
-    input_dtypes: dict[str, np.dtype] = Field(
-        default_factory=dict, description="The input dtypes for each state key."
-    )
+    input_dtypes: dict[str, np.dtype] = Field(default_factory=dict, description="The input dtypes for each state key.")
     output_dtypes: dict[str, torch.dtype] = Field(
         default_factory=dict, description="The output dtypes for each state key."
     )
@@ -252,9 +243,7 @@ class StateActionToTensor(InvertibleModalityTransform):
             if key not in data:
                 continue
             value = data[key]
-            assert isinstance(
-                value, np.ndarray
-            ), f"Unexpected input type: {type(value)}. Expected type: {np.ndarray}"
+            assert isinstance(value, np.ndarray), f"Unexpected input type: {type(value)}. Expected type: {np.ndarray}"
             data[key] = torch.from_numpy(value)
             if key in self.output_dtypes:
                 data[key] = data[key].to(self.output_dtypes[key])
@@ -291,15 +280,22 @@ class StateActionTransform(InvertibleModalityTransform):
     normalization_modes: dict[str, str] = Field(
         default_factory=dict, description="The normalization modes for each state key."
     )
+    clip_ranges: dict[str, tuple[float, float] | None] = Field(
+        default_factory=dict, description="Per-key clipping bounds; omitted keys preserve the mode's default."
+    )
+    zero_indices: dict[str, list[int]] = Field(
+        default_factory=dict, description="Per-key dimensions set to zero after normalization."
+    )
+    inverse_clip_ranges: dict[str, tuple[float, float]] = Field(
+        default_factory=dict, description="Per-key bounds applied before inverse normalization."
+    )
     target_rotations: dict[str, str] = Field(
         default_factory=dict, description="The target representations for each state key."
     )
     normalization_statistics: dict[str, dict] = Field(
         default_factory=dict, description="The statistics for each state key."
     )
-    binary_threshold: float = Field(
-        default=0.5, description="Threshold for binary normalization mode."
-    )
+    binary_threshold: float = Field(default=0.5, description="Threshold for binary normalization mode.")
     modality_metadata: dict[str, StateActionMetadata] = Field(
         default_factory=dict, description="The modality metadata for each state key."
     )
@@ -331,7 +327,14 @@ class StateActionTransform(InvertibleModalityTransform):
 
     def model_dump(self, *args, **kwargs):
         if kwargs.get("mode", "python") == "json":
-            include = {"apply_to", "normalization_modes", "target_rotations"}
+            include = {
+                "apply_to",
+                "normalization_modes",
+                "clip_ranges",
+                "zero_indices",
+                "inverse_clip_ranges",
+                "target_rotations",
+            }
         else:
             include = kwargs.pop("include", None)
 
@@ -343,9 +346,7 @@ class StateActionTransform(InvertibleModalityTransform):
             if isinstance(config, dict):
                 config = StateActionMetadata.model_validate(config)
             else:
-                assert isinstance(
-                    config, StateActionMetadata
-                ), f"Invalid source rotation config: {config}"
+                assert isinstance(config, StateActionMetadata), f"Invalid source rotation config: {config}"
             v[modality_key] = config
         return v
 
@@ -398,9 +399,7 @@ class StateActionTransform(InvertibleModalityTransform):
             if key not in self.modality_metadata:
                 modality, state_key = split_key
                 assert hasattr(modality_metadata, modality), f"{modality} config not found"
-                assert state_key in getattr(
-                    modality_metadata, modality
-                ), f"{state_key} config not found"
+                assert state_key in getattr(modality_metadata, modality), f"{state_key} config not found"
                 self.modality_metadata[key] = getattr(modality_metadata, modality)[state_key]
 
         # Check that all state keys specified in normalization_modes have their statistics in state_statistics
@@ -409,15 +408,11 @@ class StateActionTransform(InvertibleModalityTransform):
             assert len(split_key) == 2, "State keys should have two parts: 'modality.key'"
             modality, state_key = split_key
             assert hasattr(dataset_statistics, modality), f"{modality} statistics not found"
-            assert state_key in getattr(
-                dataset_statistics, modality
-            ), f"{state_key} statistics not found"
+            assert state_key in getattr(dataset_statistics, modality), f"{state_key} statistics not found"
             assert (
                 len(getattr(modality_metadata, modality)[state_key].shape) == 1
             ), f"{getattr(modality_metadata, modality)[state_key].shape=}"
-            self.normalization_statistics[key] = getattr(dataset_statistics, modality)[
-                state_key
-            ].model_dump()
+            self.normalization_statistics[key] = getattr(dataset_statistics, modality)[state_key].model_dump()
 
         # Initialize the rotation transformers
         for key in self.target_rotations:
@@ -430,9 +425,7 @@ class StateActionTransform(InvertibleModalityTransform):
 
             # If the original representation is not the same as the target representation, initialize the rotation transformer
             if from_rep != to_rep:
-                self._rotation_transformers[key] = RotationTransform(
-                    from_rep=from_rep.value, to_rep=to_rep.value
-                )
+                self._rotation_transformers[key] = RotationTransform(from_rep=from_rep.value, to_rep=to_rep.value)
 
         # Initialize the normalizers
         for key in self.normalization_modes:
@@ -460,19 +453,16 @@ class StateActionTransform(InvertibleModalityTransform):
                         f"Cannot normalize relative rotations: {key} that's converted to {self.target_rotations[key]}"
                     )
             # If the state is not continuous, we should not use normalization modes other than binary
-            elif (
-                not self.modality_metadata[key].continuous
-                and self.normalization_modes[key] != "binary"
-            ):
-                raise ValueError(
-                    f"{key} is not continuous, so it should be normalized using `binary` mode"
-                )
+            elif not self.modality_metadata[key].continuous and self.normalization_modes[key] != "binary":
+                raise ValueError(f"{key} is not continuous, so it should be normalized using `binary` mode")
             # Initialize the normalizer
             else:
                 statistics = self.normalization_statistics[key]
             self._normalizers[key] = Normalizer(
-                mode=self.normalization_modes[key], statistics=statistics,
+                mode=self.normalization_modes[key],
+                statistics=statistics,
                 binary_threshold=self.binary_threshold,
+                clip_range=self.clip_ranges.get(key, "default"),
             )
 
     def apply(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -497,6 +487,9 @@ class StateActionTransform(InvertibleModalityTransform):
             # Normalize the state
             if key in self._normalizers:
                 state = self._normalizers[key].forward(state)
+            if self.zero_indices.get(key):
+                state = state.clone()
+                state[..., self.zero_indices[key]] = 0
             data[key] = state
         return data
 
@@ -509,6 +502,8 @@ class StateActionTransform(InvertibleModalityTransform):
                 state, torch.Tensor
             ), f"Unexpected state type: {type(state)}. Expected type: {torch.Tensor}"
             # Unnormalize the state
+            if key in self.inverse_clip_ranges:
+                state = state.clamp(*self.inverse_clip_ranges[key])
             if key in self._normalizers:
                 state = self._normalizers[key].inverse(state)
             # Change the state back to its original representation
@@ -541,9 +536,7 @@ class StateActionPerturbation(ModalityTransform):
     """
 
     # Configurable attributes
-    std: float = Field(
-        ..., description="Standard deviation of the noise to be added to the state or action."
-    )
+    std: float = Field(..., description="Standard deviation of the noise to be added to the state or action.")
 
     def apply(self, data: dict[str, Any]) -> dict[str, Any]:
         if not self.training:
