@@ -34,7 +34,7 @@ except ImportError:
 import wandb
 from accelerate import Accelerator, DeepSpeedPlugin
 from accelerate.logging import get_logger
-from accelerate.utils import set_seed
+from accelerate.utils import DistributedType, set_seed
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 from tqdm import tqdm
@@ -60,6 +60,11 @@ def _unwrap_model(accelerator, model):
 
 
 def _get_state_dict(accelerator, model):
+    if accelerator.distributed_type == DistributedType.FSDP:
+        # Every shard owner participates in reconstructing the export on rank zero.
+        return accelerator.get_state_dict(model)
+    if not accelerator.is_main_process:
+        return None
     if os.environ.get("STARVLA_DISABLE_DEEPSPEED") == "1":
         return _unwrap_model(accelerator, model).state_dict()
     return accelerator.get_state_dict(model)
@@ -125,7 +130,7 @@ def setup_optimizer_and_scheduler(model, cfg) -> Tuple[torch.optim.Optimizer, to
         betas=tuple(cfg.trainer.optimizer.betas),
         weight_decay=cfg.trainer.optimizer.weight_decay,
         eps=cfg.trainer.optimizer.eps,
-        fused=True,
+        fused=cfg.trainer.optimizer.get("fused", True),
     )
 
     if dist.is_initialized() and dist.get_rank() == 0:
@@ -190,6 +195,11 @@ class VLATrainer(TrainerUtils):
             self.optimizer,
             self.vla_train_dataloader,
         )
+
+        if getattr(self.accelerator, "is_fsdp2", False):
+            from torch.distributed.fsdp import register_fsdp_forward_method
+
+            register_fsdp_forward_method(self.model, "predict_action")
 
         self._init_wandb()
 
@@ -299,12 +309,11 @@ class VLATrainer(TrainerUtils):
 
     def _save_checkpoint(self):
         """Save current training state."""
-        save_format = getattr(self.config.trainer, "save_format", "pt")
-        checkpoint_path = os.path.join(self.checkpoint_dir, f"steps_{self.completed_steps}")
-
         state_dict = _get_state_dict(self.accelerator, self.model)
         state_dict = self._materialize_qwen_moe_ep_state_dict(state_dict)
         if self.accelerator.is_main_process:
+            save_format = getattr(self.config.trainer, "save_format", "pt")
+            checkpoint_path = os.path.join(self.checkpoint_dir, f"steps_{self.completed_steps}")
             if save_format == "safetensors":
                 from safetensors.torch import save_file
 
@@ -404,7 +413,11 @@ class VLATrainer(TrainerUtils):
             step_metrics["timing/model"] = t_end_model - t_start_model
             self._log_metrics(step_metrics)
 
-            if self.completed_steps % self.config.trainer.save_interval == 0 and self.completed_steps > 0:
+            if (
+                self.accelerator.sync_gradients
+                and self.completed_steps > 0
+                and self.completed_steps % self.config.trainer.save_interval == 0
+            ):
                 self._save_checkpoint()
 
             if self.completed_steps >= self.config.trainer.max_train_steps:
@@ -447,7 +460,7 @@ class VLATrainer(TrainerUtils):
             self.optimizer.zero_grad()
 
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                output_dict = self.model.forward(batch_vla)
+                output_dict = self.model(batch_vla)
                 action_loss = output_dict["action_loss"]
                 total_loss = action_loss
 
@@ -536,12 +549,11 @@ class VLATrainer(TrainerUtils):
 
     def _finalize_training(self):
         """Training end processing."""
-        save_format = getattr(self.config.trainer, "save_format", "pt")
-        final_checkpoint = os.path.join(self.config.output_dir, "final_model")
-
         state_dict = _get_state_dict(self.accelerator, self.model)
         state_dict = self._materialize_qwen_moe_ep_state_dict(state_dict)
         if self.accelerator.is_main_process:
+            save_format = getattr(self.config.trainer, "save_format", "pt")
+            final_checkpoint = os.path.join(self.config.output_dir, "final_model")
             os.makedirs(final_checkpoint, exist_ok=True)
             if save_format == "safetensors":
                 from safetensors.torch import save_file
@@ -550,7 +562,9 @@ class VLATrainer(TrainerUtils):
             elif save_format == "pt":
                 torch.save(state_dict, os.path.join(final_checkpoint, "pytorch_model.pt"))
             else:
-                raise ValueError(f"Unsupported save_format {save_format!r}. Expected pt or safetensors.")
+                raise ValueError(f"Unsupported save_format `{save_format}`. Expected `pt` or `safetensors`.")
+            if isinstance(self.config, AccessTrackedConfig):
+                self.config.save_accessed_config(Path(self.config.output_dir) / "config.yaml", use_original_values=False)
             logger.info(f"Training complete. Final model saved at {final_checkpoint}")
 
         if self.accelerator.is_main_process and getattr(self, "_wandb_enabled", False):
@@ -569,6 +583,8 @@ def main(cfg) -> None:
     logger.info("✅ Configuration wrapped for access tracking")
 
     output_dir = setup_directories(cfg=cfg)
+    if getattr(accelerator, "is_fsdp2", False):
+        set_seed(cfg.seed)
     vla = build_framework(cfg)
     vla_train_dataloader = prepare_data(cfg=cfg, accelerator=accelerator, output_dir=output_dir)
     optimizer, lr_scheduler = setup_optimizer_and_scheduler(model=vla, cfg=cfg)

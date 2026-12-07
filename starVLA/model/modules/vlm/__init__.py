@@ -2,6 +2,10 @@ def get_vlm_model(config):
 
     vlm_name = config.framework.qwenvl.base_vlm
 
+    if getattr(qwenvl, "model_type", None) == "qwen4_moe" or "qwen4" in vlm_name.lower():
+        from .QWen4 import Qwen4VLInterface
+
+        return Qwen4VLInterface(config)
     if "Qwen2.5-VL" in vlm_name or "nora" in vlm_name.lower():  # temp for some ckpt
         from .QWen2_5 import _QWen_VL_Interface
 

@@ -144,3 +144,24 @@ Please run the following command to start training:
 bash examples/simBenchmarks/LIBERO/train_files/run_libero_train.sh
 ```
 ⚠️ **Note:** Please ensure that you specify the correct path in `examples/simBenchmarks/LIBERO/train_files/run_libero_train.sh`
+
+### Train Qwen4-OFT on all four LIBERO suites
+
+The Qwen4-OFT recipe pairs the Qwen4-35B-A3B vision-language backbone with StarVLA's existing continuous action head. Each training example contains a task instruction, the external and wrist camera views at one timestep, and eight consecutive 7-D control targets. Qwen4 encodes both images and the instruction in one forward pass. The MLP reads the final hidden states at eight action slots and trains with mean absolute error. The recipe uses the Qwen4 vocabulary token `◆` once per slot. [OFT framework](../../../starVLA/model/framework/VLM4A/QwenOFT.py) · [Qwen4 backbone](../../../starVLA/model/modules/vlm/QWen4.py) · [LIBERO recipe](train_files/qwen4_oft.yaml)
+
+Use a Transformers build that supports `qwen4_moe` and a trusted Hugging Face model directory containing the weights, tokenizer and image processor. `QWEN4_MODEL` can point to the base model or a Qwen4 StarRUA checkpoint exported to Hugging Face format. The action head is initialized at the start of training.
+
+```bash
+export QWEN4_MODEL=models/Qwen4-35B-A3B
+export LIBERO_DATA_ROOT=playground/Datasets/LEROBOT_LIBERO_DATA
+STARVLA_DISABLE_DEEPSPEED=1 WANDB_MODE=disabled accelerate launch \
+  --config_file examples/simBenchmarks/LIBERO/train_files/qwen4_oft_fsdp2.yaml \
+  --num_cpu_threads_per_process 12 --module starVLA.training.train_starvla \
+  --config_yaml examples/simBenchmarks/LIBERO/train_files/qwen4_oft.yaml
+```
+
+The `libero_all` mixture samples Spatial, Object, Goal and LIBERO-10 with equal weights. The default run uses AdamW for eight optimizer updates and jointly trains the backbone and action head. With two GPUs and one example per GPU, it processes 16 examples in total. FSDP2 shards the model and offloads the shards and optimizer state to host memory. The default dataset layout is LeRobot v3.0. For the v2 data from the preparation script above, pass `--datasets.vla_data.lerobot_version v2.0`.
+
+A two-GPU run with seed 42 processed 2 Spatial, 5 Object, 3 Goal and 6 LIBERO-10 examples. Both ranks recorded weight changes in the vision encoder, MoE router, routed and shared experts, and action head. After reloading the exported policy, one observation from each suite produced eight finite 7-D actions.
+
+For a longer run, set `--trainer.max_train_steps` to the intended update count. The first intermediate checkpoint is saved at optimizer update 10,000, then every 10,000 updates. At the end it writes a full policy to `playground/Checkpoints/qwen4_oft_libero/final_model/pytorch_model.pt`, with action normalization statistics and the resolved configuration in the run directory.
