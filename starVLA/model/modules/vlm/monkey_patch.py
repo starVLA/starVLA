@@ -312,8 +312,10 @@ def _recomputable():
         return False
     try:
         return torch._C._autograd._top_saved_tensors_default_hooks(False) is not None
-    except (AttributeError, TypeError, RuntimeError):  # another torch: transformers' flag is the only check
-        return False
+    except (AttributeError, TypeError, RuntimeError):
+        # A torch without this query (e.g. 2.6) cannot tell a checkpointed call from a plain one. Answer None: the
+        # caller steps aside whenever autograd records the call, and keeps the batched path for no-grad inference.
+        return None
 
 
 def _kernel_settings():
@@ -397,10 +399,17 @@ def _install_vision_attention(modeling):
     def forward(self, hidden_states, cu_seqlens, rotary_pos_emb=None, position_embeddings=None, **kwargs):
         impl = self.config._attn_implementation
         uniform = None if impl in _UPSTREAM_ONLY else _layout(cu_seqlens)
-        if uniform is not None and _recomputable():
-            _report_declined("a vision layer runs inside a gradient checkpoint (the recomputation in the "
-                                  "backward would not see the batched layout)")
-            uniform = None
+        if uniform is not None:
+            inside = _recomputable()
+            if inside:
+                _report_declined("a vision layer runs inside a gradient checkpoint (the recomputation in the "
+                                      "backward would not see the batched layout)")
+                uniform = None
+            elif inside is None and torch.is_grad_enabled():
+                _report_declined("this torch cannot tell whether a vision layer runs inside a gradient checkpoint "
+                                      "(no saved-tensor hook query; torch >= 2.7 has it), so calls that autograd "
+                                      "records run upstream's attention; no-grad inference keeps the batched path")
+                uniform = None
         if uniform is None:
             if rotary_pos_emb is not None:  # transformers 4.x only; the 5.x signature has no such argument
                 kwargs["rotary_pos_emb"] = rotary_pos_emb
