@@ -181,6 +181,7 @@ Achieve **state-of-the-art (SOTA) performance** on a variety of benchmarks, as f
 
 > **📖 New to StarVLA?** Check out our step-by-step [**Quick Start Guide**](docs/starVLA_guideline.md) — a complete walkthrough from installation to training to evaluation using the LIBERO benchmark.
 
+starMoE includes Qwen3-VL MoE policies for LIBERO and Bridge/RT-1, plus a Qwen4-OFT training example. [starMoE models and training guide](examples/modelExtensions/starMoE/README.md)
 ---
 
 ## Benchmark Results
