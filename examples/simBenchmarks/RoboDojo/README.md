@@ -9,6 +9,8 @@ checkpoints. RoboDojo remains the source of the simulator, tasks, assets, and
 official scoring; XPolicyLab maintains the policy adapter and evaluation
 runtime.
 
+> ⚡ **Fast Evaluation (Optional):** For one-command runtime setup and accelerated RoboDojo evaluation (~`1.7×` faster wall time at `K1/G1` with bit-identical offline parity vs XPolicyLab), see [`examples/modelExtensions/RoboScope-Kit`](../../modelExtensions/RoboScope-Kit/README.md#robodojo).
+
 The released policies share the same observation/action contract:
 
 | Item | Value |

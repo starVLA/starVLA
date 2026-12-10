@@ -10,6 +10,8 @@ We have verified that this workflow runs successfully on both **NVIDIA A100** an
 
 > 💡 **AMD GPU Support:** Community members have verified that starVLA also works on **AMD Instinct MI300X** GPUs with ROCm 6.4 — with zero source code changes. The only modification needed is setting `--framework.qwenvl.attn_implementation sdpa`. For a detailed setup guide and benchmark results, see [Issue #254](https://github.com/starVLA/starVLA/issues/254).
 
+> ⚡ **Fast Evaluation (Optional):** For one-command runtime setup and accelerated LIBERO evaluation (`1.12×` at `K1/G1` with 500/500 episode parity; up to `9.07×` eval speedup at `K12/G3 --cuda-mps`), see [`examples/modelExtensions/RoboScope-Kit`](../../modelExtensions/RoboScope-Kit/README.md#libero).
+
 ---
 
 

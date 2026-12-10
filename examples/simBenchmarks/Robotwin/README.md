@@ -8,6 +8,8 @@ The evaluation process consists of two main parts:
 
 We have verified that this workflow runs successfully on **NVIDIA 4090** GPUs.  
 
+> ⚡ **Fast Evaluation (Optional):** For one-command runtime setup and accelerated RoboTwin 2.0 evaluation (`2.32×` at `K1/G1` and `13.80×` at `K8/G1` on `demo_clean` with 50/50 seed/outcome/step parity, plus full 5,000-episode `demo_randomized` support), see [`examples/modelExtensions/RoboScope-Kit`](../../modelExtensions/RoboScope-Kit/README.md#robotwin-20).
+
 # Results
 
 

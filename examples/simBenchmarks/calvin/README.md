@@ -4,6 +4,8 @@ This document describes how to **train and evaluate StarVLA models on the Calvin
 
 > **Note:** Calvin benchmark experiments were conducted by the UNT team. For inquiries, please contact Zhijie Song (1600013008@pku.edu.cn) or Feng Yan (bphengyan@163.com).
 
+> ⚡ **Fast Evaluation (Optional):** For one-command runtime setup (no CALVIN dataset download) and accelerated CALVIN evaluation (`100/100` exact seeded chain-length parity at `K1/G1`; ~`1.8×` faster at `K8/G1`), see [`examples/modelExtensions/RoboScope-Kit`](../../modelExtensions/RoboScope-Kit/README.md#calvin).
+
 
 ---
 
