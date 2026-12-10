@@ -191,8 +191,9 @@ class BasicTransformerBlock(nn.Module):
 class DiT(ModelMixin, ConfigMixin):
     _supports_gradient_checkpointing = True
 
-    # register_to_config auto-registers constructor params into config, enabling access via self.config.xxx instead of self.xxx
-    @register_to_config  # Registers passed params to config. TODO: replace with our singleton pattern, implement a mergeable @merge_param_config
+    # register_to_config auto-registers constructor params into config (self.config.xxx)
+    # TODO: replace with our singleton pattern, implement a mergeable @merge_param_config
+    @register_to_config
     def __init__(
         self,
         num_attention_heads: int = 8,
@@ -291,6 +292,7 @@ class DiT(ModelMixin, ConfigMixin):
         return_all_hidden_states: bool = False,
         encoder_attention_mask=None,
         return_pre_output: bool = False,
+        extra_temb: Optional[torch.Tensor] = None,
         image_mask: Optional[torch.Tensor] = None,
     ):
         # GR00T N1.7 alternates image and non-image conditioning across DiT cross-attention blocks.
@@ -303,6 +305,10 @@ class DiT(ModelMixin, ConfigMixin):
 
         # Encode timesteps
         temb = self.timestep_encoder(timestep)
+        # Optional additive time conditioning (e.g. SnapFlow destination-time
+        # projection); None keeps the original path unchanged.
+        if extra_temb is not None:
+            temb = temb + extra_temb.to(temb.dtype)
 
         # Process through transformer blocks - single pass through the blocks
         hidden_states = hidden_states.contiguous()
@@ -421,7 +427,7 @@ class SelfAttentionTransformer(ModelMixin, ConfigMixin):
         all_hidden_states = [hidden_states]
 
         # Process through transformer blocks
-        for idx, block in enumerate(self.transformer_blocks):
+        for _idx, block in enumerate(self.transformer_blocks):
             hidden_states = block(hidden_states)
             all_hidden_states.append(hidden_states)
 
