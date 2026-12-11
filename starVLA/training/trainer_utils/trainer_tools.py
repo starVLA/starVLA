@@ -132,8 +132,8 @@ def build_param_lr_groups(model, cfg):
         try:
             for attr in module_name.split("."):
                 module = getattr(module, attr)
-            # filter out frozen parameters
-            params = [p for p in module.parameters() if id(p) not in frozen_params]
+            # filter out frozen parameters (explicit freeze_modules or requires_grad=False such as base VLM under LoRA)
+            params = [p for p in module.parameters() if p.requires_grad and id(p) not in frozen_params]
             if params:  # only add param group if there are trainable parameters
                 param_groups.append({"params": params, "lr": lr, "name": module_name})
                 used_params.update(id(p) for p in params)
@@ -141,7 +141,9 @@ def build_param_lr_groups(model, cfg):
             ReferenceError(f"⚠️ module path `{module_name}` not found in vla")
 
     # assign base learning rate to the remaining unused parameters (exclude frozen ones)
-    other_params = [p for p in model.parameters() if id(p) not in used_params and id(p) not in frozen_params]
+    other_params = [
+        p for p in model.parameters() if p.requires_grad and id(p) not in used_params and id(p) not in frozen_params
+    ]
     if other_params:
         param_groups.append({"params": other_params, "lr": base_lr, "name": "base"})
 
@@ -253,14 +255,28 @@ class TrainerUtils:
     def load_pretrained_backbones(model, checkpoint_path=None, reload_modules=None):
         """
         load checkpoint:
+        - if checkpoint_path is a joint LoRA checkpoint dir -> restore VLM LoRA adapter + non-VLM weights
         - if reload_modules is set, load by path part
         - otherwise → load the entire model parameters (overwrite model)
 
         return:
-            replace, loaded_modules: list of module paths that successfully loaded parameters; if global load, then ["<full_model>"]
+            model
         """
         if not checkpoint_path:
             return []
+
+        from starVLA.training.trainer_utils.lora_utils import is_lora_checkpoint_dir, load_lora_checkpoint
+
+        if is_lora_checkpoint_dir(checkpoint_path):
+            if reload_modules:
+                raise ValueError(
+                    "`reload_modules` is not supported together with joint LoRA checkpoint directories "
+                    f"(`{checkpoint_path}`)."
+                )
+            if _dist_rank() == 0:
+                print(f"📦 loading joint LoRA checkpoint: {checkpoint_path}")
+            return load_lora_checkpoint(model, checkpoint_path, merge_lora=False, is_trainable=True)
+
         if _dist_rank() == 0:
             print(f"📦 loading checkpoint: {checkpoint_path}")
         try:
@@ -509,25 +525,22 @@ class TrainerUtils:
             self.accelerator.print(f"No checkpoint directory found at {checkpoint_dir}")
             return None, 0
 
-        # Find all checkpoints matching the naming convention, supports .pt and .safetensors
-        checkpoints = [
-            f for f in os.listdir(checkpoint_dir) 
-            if re.match(r"steps_(\d+)_(?:pytorch_model\.pt|model\.safetensors)$", f)
-            and os.path.isfile(os.path.join(checkpoint_dir, f))  # ensure it is a file
-        ]
+        from starVLA.training.trainer_utils.lora_utils import is_lora_checkpoint_dir
 
-        if not checkpoints:
+        # Find checkpoints matching either file (.pt / .safetensors) or joint LoRA directory (steps_<N>_lora)
+        checkpoints_with_steps = []
+        for entry in os.listdir(checkpoint_dir):
+            full_path = os.path.join(checkpoint_dir, entry)
+            file_match = re.match(r"steps_(\d+)_(?:pytorch_model\.pt|model\.safetensors)$", entry)
+            if file_match and os.path.isfile(full_path):
+                checkpoints_with_steps.append((entry, int(file_match.group(1))))
+                continue
+            lora_match = re.match(r"steps_(\d+)_lora$", entry)
+            if lora_match and is_lora_checkpoint_dir(full_path):
+                checkpoints_with_steps.append((entry, int(lora_match.group(1))))
+
+        if not checkpoints_with_steps:
             self.accelerator.print(f"No checkpoints found in {checkpoint_dir}")
-            return None, 0
-
-        # Extract step numbers and sort
-        try:
-            checkpoints_with_steps = [
-                (ckpt, int(re.search(r"steps_(\d+)_(?:pytorch_model\.pt|model\.safetensors)$", ckpt).group(1)))
-                for ckpt in checkpoints
-            ]
-        except AttributeError as e:
-            self.accelerator.print(f"Error parsing checkpoint filenames: {e}")
             return None, 0
 
         # Sort by step number and get the latest checkpoint

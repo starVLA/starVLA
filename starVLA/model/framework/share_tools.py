@@ -359,28 +359,35 @@ def read_mode_config(pretrained_checkpoint):
     Same as read_model_config (legacy duplicate kept for backward compatibility).
 
     Args:
-        pretrained_checkpoint: Path to a .pt checkpoint file.
+        pretrained_checkpoint: Path to a .pt/.safetensors checkpoint file or a
+            joint VLM LoRA checkpoint directory containing ``lora_manifest.json``.
 
     Returns:
         tuple:
             vla_cfg (dict)
             norm_stats (dict)
     """
-    if os.path.isfile(pretrained_checkpoint):
-        overwatch.info(f"Loading from local checkpoint path `{(checkpoint_pt := Path(pretrained_checkpoint))}`")
+    from starVLA.training.trainer_utils.lora_utils import (
+        is_lora_checkpoint_dir,
+        resolve_run_dir_from_checkpoint,
+    )
 
-        # [Validate] Checkpoint Path should look like
-        # `.../<RUN_ID>/checkpoints/<CHECKPOINT_PATH>.pt|.safetensors`
-        assert checkpoint_pt.suffix in {".pt", ".safetensors"}
-        run_dir = checkpoint_pt.parents[1]
+    if os.path.isfile(pretrained_checkpoint) or is_lora_checkpoint_dir(pretrained_checkpoint):
+        checkpoint_path = Path(pretrained_checkpoint)
+        overwatch.info(f"Loading from local checkpoint path `{checkpoint_path}`")
 
-        # Get paths for `config.json`, `dataset_statistics.json` and pretrained checkpoint
+        if checkpoint_path.is_file():
+            # [Validate] Checkpoint Path should look like
+            # `.../<RUN_ID>/checkpoints/<CHECKPOINT_PATH>.pt|.safetensors`
+            assert checkpoint_path.suffix in {".pt", ".safetensors"}
+        run_dir = resolve_run_dir_from_checkpoint(checkpoint_path)
+
+        # Get paths for `config.yaml`, `dataset_statistics.json` and pretrained checkpoint
         config_yaml, dataset_statistics_json = run_dir / "config.yaml", run_dir / "dataset_statistics.json"
         assert config_yaml.exists(), f"Missing `config.yaml` for `{run_dir = }`"
         assert dataset_statistics_json.exists(), f"Missing `dataset_statistics.json` for `{run_dir = }`"
 
-        # Otherwise =>> try looking for a match on `model_id_or_path` on the HF Hub (`model_id_or_path`)
-        # Load VLA Config (and corresponding base VLM `ModelConfig`) from `config.json`
+        # Load VLA Config from `config.yaml`
         try:
             ocfg = OmegaConf.load(str(config_yaml))
             # Normalise legacy / pre-v0.21 configs to current schema (idempotent).
