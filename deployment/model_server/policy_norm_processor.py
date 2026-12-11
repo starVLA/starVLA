@@ -372,7 +372,9 @@ class PolicyNormProcessor:
         assert normalized_actions.ndim == 2, f"Expected (T, D); got shape {normalized_actions.shape}"
 
         # Split (T, D) into per-key {full_key: torch.Tensor[T, dim_k]}.
-        data: Dict[str, torch.Tensor] = {}
+        # ConcatTransform.unapply consumes the combined action tensor. Keep
+        # per-key inputs as well for pipelines that do not concatenate.
+        data: Dict[str, torch.Tensor] = {"action": torch.as_tensor(normalized_actions, dtype=torch.float32)}
         cursor = 0
         for full_key in self._action_keys:
             dim_k = self._action_key_dims.get(full_key, 1)
