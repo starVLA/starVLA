@@ -1,6 +1,6 @@
 # RoboScope Kit — Accelerated Evaluation Examples for StarVLA
 
-Optional single-command, accelerated evaluation examples for StarVLA checkpoints powered by [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.12.1`).
+Optional single-command, accelerated evaluation examples for StarVLA checkpoints powered by [**RoboScope Kit**](https://github.com/MINT-SJTU/RoboScope-Kit) (`roboscope-kit>=0.14.0`).
 
 All primary StarVLA evaluation workflows under [`examples/simBenchmarks/`](../../simBenchmarks/) remain untouched. Each adapter here is a minimal `Policy` wrapper around StarVLA's `PolicyServerWrapper` (91–132 lines) that reproduces the exact preprocessing, normalization, and action contract of the corresponding native evaluator while providing one-command runtime builds, split-environment Python 3.10 support, and opt-in multi-worker / multi-replica GPU acceleration.
 
@@ -29,12 +29,12 @@ Unit tests for all four adapters and launchers live in `tests/test_{libero,robot
 
 ## Performance & Parity Highlights
 
-All comparisons below were run on a single GPU using public Hugging Face checkpoints, matching the native StarVLA evaluator protocol on each benchmark.
+Comparisons below use public Hugging Face checkpoints, matching the native StarVLA evaluator protocol on each benchmark.
 
-| Benchmark | Suite & Scope | Public Checkpoint (HF) | Native vs Kit `K1/G1` Parity | Eval Speedup (Default `K1/G1` / Parallel) |
+| Benchmark | Suite & Scope | Public Checkpoint (HF) | Native vs Kit Parity | Eval Speedup (Default `K1/G1` / Parallel) |
 | --- | --- | --- | --- | --- |
 | [**LIBERO**](#libero) | `libero_goal` (10×50 = 500 eps, 1× RTX 4090 48G) | [`StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1`](https://huggingface.co/StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1) | **483/500 (96.60%) vs 483/500 (96.60%)** — **500/500 (100%)** episode match | **`1.12×`** (`K1/G1`, 31.9 vs 35.6 min) / **`9.07×`** (`K12/G3 --cuda-mps`, **3.9 min**, 487/500) |
-| [**RoboTwin 2.0**](#robotwin-20) | `demo_clean` (5×10 = 50 eps) & full `demo_randomized` (50×100 = 5,000 eps, 1× RTX 4090 48G) | [`StarVLA/Qwen3-VL-OFT-Robotwin2`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-Robotwin2) / [`StarVLA/Qwen3-VL-OFT-RoboTwin2-All`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-RoboTwin2-All) | `demo_clean`: **35/50 vs 35/50** (**50/50** seed/outcome/step match, 13,810 steps); `demo_randomized`: **87.56%** vs 88.32% official (0/5,000 train overlap); paired native check **16/40 vs 16/40** | **`2.32×`** (`K1/G1`, 12.3 vs 28.5 min) / **`13.80×`** (`K8/G1`, **2.1 min**); 5,000-ep `demo_randomized` `K8/G1` in 290.7 min |
+| [**RoboTwin 2.0**](#robotwin-20) | `demo_clean` (5×10, 50×10 = 500, 50×100 = 5,000 eps) & full `demo_randomized` (50×100 = 5,000 eps) | [`StarVLA/Qwen3-VL-OFT-Robotwin2`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-Robotwin2) / [`StarVLA/Qwen3-VL-OFT-RoboTwin2-All`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-RoboTwin2-All) | `demo_clean`: **35/50 vs 35/50** (**50/50**), **232/500 vs 232/500**, **2,313/5,000 vs 2,313/5,000** exact outcome/step match; `demo_randomized`: **87.56%** vs 88.32% official (0/5,000 train overlap); paired native check **16/40 vs 16/40** | **`2.32×`** (`K1/G1`, 12.3 vs 28.5 min) / **`13.2×`** (1× 4090, 500 eps: 7.0 h → **31.9 min**) / **`15.8×`** (4× PRO 5000, 5,000 eps: 17.5 h → **66.4 min**); 5,000-ep `demo_randomized` `K8/G1` in 290.7 min |
 | [**CALVIN**](#calvin) | `task_D_D` (100-seq seeded A/B + full 1,000-seq, 1× RTX 4090 24G) | [`Simplicissimus-S/StarVLA-QwenGR00T_Qwen2.5-VL-3B-Instruct-Action_calvin_D_D`](https://huggingface.co/Simplicissimus-S/StarVLA-QwenGR00T_Qwen2.5-VL-3B-Instruct-Action_calvin_D_D) @ `962182b` | Seed `0`: **avg len 3.67 vs 3.67** (**100/100** exact chain-length match); 1,000-seq `K8/G1`: **avg len 3.841** | `K1/G1` ~**1.05×** vs WebSocket / `K8/G1` ~**1.8×** faster than `K1/G1` |
 | [**RoboDojo**](#robodojo) | `arx_x5` `insert_tubes` (seeds 0–2, 50 eps each) + `arx_x5_randomized` (1× RTX 4090 D 24G) | [`StarVLA/Qwen3vl4b-OFT-RoboDojo`](https://huggingface.co/StarVLA/Qwen3vl4b-OFT-RoboDojo) @ `97123d6` | Offline **bit-identical** vs XPolicyLab `7e0fd28`; seed-1 2×50 **32/100 (46.6) vs 33/100 (46.2)**; 3-seed mean **42.7% vs 44.3%** (leaderboard 40.67%); 0/60 eval–train overlap | **`1.7×`** faster wall time at `K1/G1` (1,719–2,068 s vs 2,983–3,517 s) |
 
@@ -52,14 +52,18 @@ All comparisons below were run on a single GPU using public Hugging Face checkpo
 - `*` Policy replica footprint at `K1/G1` is ~7.8 GiB (total GPU memory during that run included an unrelated residual process at 16.6 GiB combined).
 - `**` `K12/G3 --cuda-mps` set `OMP_NUM_THREADS=2 MKL_NUM_THREADS=2` across 3 replicas; the `97.4%` vs `96.6%` (`490/500`) shift reflects LIBERO's per-process `env.reset()` RNG sensitivity across multiple workers.
 
-#### RoboTwin 2.0 (`demo_clean` 5×10 + full `demo_randomized` 50×100, 1× RTX 4090 48 GiB)
+#### RoboTwin 2.0 (`demo_clean` 5×10 / full 50×10 / full 50×100 + full `demo_randomized` 50×100)
 
 | Benchmark | Evaluation Path | Success | Seed / Outcome / Step Match | Total Steps | Eval Time | Wall Time | Throughput | Peak VRAM | Speedup (Eval / Wall) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `demo_clean` (5×10) | WebSocket (`server_policy.py` + `eval.sh`, video off) | 35 / 50 (70.0%) | baseline | 13,810 | 1,711.6 s (28.5 min) | 1,727.8 s (28.8 min) | 8.1 steps/s | — | 1.00× / 1.00× |
-| `demo_clean` (5×10) | **RoboScope Kit Default `K1/G1`** | **35 / 50 (70.0%)** | **50/50 · 50/50 · 50/50** | **13,810** | **737.4 s** (12.3 min) | **758.0 s** (12.6 min) | **18.7 steps/s** | 12.8 GiB | **2.32× / 2.28×** |
-| `demo_clean` (5×10) | **RoboScope Kit Parallel `K8/G1`** | **35 / 50 (70.0%)** | **50/50 · 50/50 · 50/50** | **13,810** | **124.1 s** (2.1 min) | **143.3 s** (2.4 min) | **111.3 steps/s** | 35.9 GiB | **13.80× / 12.06×** |
-| `demo_randomized` (50×100) | **RoboScope Kit `K8/G1`** (`Qwen3-VL-OFT-RoboTwin2-All`) | **4,378 / 5,000 (87.56%)** vs 88.32% official Hard mean | 0/5,000 train overlap; paired 4-task native check **16/40 vs 16/40** | 1,269,341 | 17,441.7 s (290.7 min) | — | 72.8 steps/s | 38.4 GiB | — |
+| `demo_clean` (5×10, 1× 4090) | WebSocket (`server_policy.py` + `eval.sh`, video off) | 35 / 50 (70.0%) | baseline | 13,810 | 1,711.6 s (28.5 min) | 1,727.8 s (28.8 min) | 8.1 steps/s | — | 1.00× / 1.00× |
+| `demo_clean` (5×10, 1× 4090) | **RoboScope Kit Default `K1/G1`** | **35 / 50 (70.0%)** | **50/50 · 50/50 · 50/50** | **13,810** | **737.4 s** (12.3 min) | **758.0 s** (12.6 min) | **18.7 steps/s** | 12.8 GiB | **2.32× / 2.28×** |
+| `demo_clean` (5×10, 1× 4090) | **RoboScope Kit Parallel `K8/G1`** | **35 / 50 (70.0%)** | **50/50 · 50/50 · 50/50** | **13,810** | **124.1 s** (2.1 min) | **143.3 s** (2.4 min) | **111.3 steps/s** | 35.9 GiB | **13.80× / 12.06×** |
+| `demo_clean` (50×10, 1× 4090)* | **RoboScope Kit `K8/G1`** vs official StarVLA eval | **232 / 500** vs 232 / 500 | **500/500** outcome/step match | — | **1,916 s** (31.9 min) vs 25,238 s (7.0 h) | — | **110.2** vs 8.4 steps/s | — | **13.2×** / — |
+| `demo_clean` (50×100, 4× PRO 5000)* | **RoboScope Kit `K60/G8`** vs official 4-GPU StarVLA eval | **2,313 / 5,000** vs 2,313 / 5,000 | **5,000/5,000** outcome/step match | — | **3,985 s** (66.4 min) vs 63,036 s (17.5 h) | — | — | — | **15.8×** / — |
+| `demo_randomized` (50×100, 1× 4090) | **RoboScope Kit `K8/G1`** (`Qwen3-VL-OFT-RoboTwin2-All`) | **4,378 / 5,000 (87.56%)** vs 88.32% official Hard mean | 0/5,000 train overlap; paired 4-task native check **16/40 vs 16/40** | 1,269,341 | 17,441.7 s (290.7 min) | — | 72.8 steps/s | 38.4 GiB | — |
+
+- `*` Full 50-task `demo_clean` runs (500 eps on 1× RTX 4090 and 5,000 eps on 4× RTX PRO 5000) use the same public `StarVLA/Qwen3-VL-OFT-Robotwin2` checkpoint and are reported in the [RoboScope Kit technical report](https://arxiv.org/abs/2611.03850) and [`docs/results.md`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/docs/results.md#robotwin-easy).
 
 #### CALVIN (`task_D_D`, first 100 official sequences + full 1,000 sequences, 1× RTX 4090 24 GiB)
 
@@ -87,16 +91,16 @@ All comparisons below were run on a single GPU using public Hugging Face checkpo
 
 ## Shared Environment Setup
 
-`roboscope-kit>=0.12.1` requires **Python 3.11+** (Linux x86_64 with `conda` or `micromamba`; CALVIN also uses `uv`). Because StarVLA's default environment uses Python 3.10, install `roboscope-kit` in a lightweight Python 3.12 environment once:
+`roboscope-kit>=0.14.0` requires **Python 3.11+** (Linux x86_64 with `conda` or `micromamba`; CALVIN also uses `uv`). Because StarVLA's default environment uses Python 3.10, install `roboscope-kit` in a lightweight Python 3.12 environment once:
 
 ```bash
 conda create -n roboscope python=3.12 -y
 conda activate roboscope
-pip install "roboscope-kit>=0.12.1"
+pip install "roboscope-kit>=0.14.0"
 ```
 
 - **Split-environment execution (Python 3.10 StarVLA):** `roboscope eval` automatically injects `roboscope_kit` onto `--policy`'s `PYTHONPATH`, so your existing Python 3.10 `starVLA` environment does **not** need `roboscope-kit` installed — only `msgpack` (already pulled in by `deepspeed` in `requirements.txt`; run `pip install msgpack` inside `starVLA` if missing).
-- **Single-environment option (Python 3.11+):** If your `starVLA` environment already uses Python 3.11+, install `roboscope-kit>=0.12.1` directly inside `starVLA` and omit `/path/to/starVLA/bin/python` / `STARVLA_PYTHON` in the commands below.
+- **Single-environment option (Python 3.11+):** If your `starVLA` environment already uses Python 3.11+, install `roboscope-kit>=0.14.0` directly inside `starVLA` and omit `/path/to/starVLA/bin/python` / `STARVLA_PYTHON` in the commands below.
 - **Git cleanliness:** `roboscope build <benchmark> ./<dir>` writes a `*` `.gitignore` inside `./<dir>`, and `roboscope-kit>=0.12.1` writes a `*` `.gitignore` inside the default `./roboscope-runs/` output directory, so running from the StarVLA repository root leaves `git status` clean without modifying StarVLA's root `.gitignore`. Omit `./<dir>` to share one runtime under `~/.roboscope/benchmarks/<benchmark>`.
 - **Safe defaults & opt-in acceleration:** Every launcher script defaults to `--concurrency 1 --replicas 1` (`K1/G1`, autotune off) for deterministic single-worker evaluation and low VRAM usage. Scale up by passing `--concurrency K --replicas G` (optionally `--cuda-mps`) or enabling autotune (`AUTOTUNE=1` / `--autotune`).
 
