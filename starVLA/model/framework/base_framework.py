@@ -9,15 +9,18 @@ Note: No device placement or optimizer concerns handled here (delegated to train
 import importlib
 import pkgutil
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
-from omegaconf import OmegaConf
+from typing import Any as Any
+from typing import Dict, List, Sequence
 
-import numpy as np
+import numpy as np  # noqa: F401 - preserve the existing module-level export.
 import torch
+from omegaconf import OmegaConf
 from transformers import PretrainedConfig, PreTrainedModel
 
 from starVLA.model.framework.share_tools import dict_to_namespace, read_mode_config
-from starVLA.model.tools import FRAMEWORK_REGISTRY, FrameworkTools, auto_get_trainable_modules
+from starVLA.model.tools import FRAMEWORK_REGISTRY
+from starVLA.model.tools import FrameworkTools as FrameworkTools
+from starVLA.model.tools import auto_get_trainable_modules as auto_get_trainable_modules
 from starVLA.training.trainer_utils import initialize_overwatch
 
 logger = initialize_overwatch(__name__)
@@ -82,7 +85,7 @@ def _auto_import_framework_modules() -> None:
     _FRAMEWORKS_IMPORTED = True
 
 
-def build_framework(cfg): # The single entry point for building different model frameworks
+def build_framework(cfg):  # The single entry point for building different model frameworks
     """
     Build a framework model from config.
     Args:
@@ -93,14 +96,18 @@ def build_framework(cfg): # The single entry point for building different model 
     if not hasattr(cfg, "framework") or not hasattr(cfg.framework, "name"):
         raise ValueError("Missing `cfg.framework.name`. The framework API now only accepts `framework.name`.")
 
-    _auto_import_framework_modules()
-
     framework_id = cfg.framework.name
+    # Optional backends may require a different Transformers environment. Load
+    # an explicitly configured module without importing unrelated frameworks.
+    module_path = getattr(cfg.framework, "module", None)
+    if module_path:
+        importlib.import_module(module_path)
+    else:
+        _auto_import_framework_modules()
+
     if framework_id not in FRAMEWORK_REGISTRY._registry:
         available = sorted(FRAMEWORK_REGISTRY._registry.keys())
-        raise NotImplementedError(
-            f"Framework `{framework_id}` is not implemented. Available frameworks: {available}"
-        )
+        raise NotImplementedError(f"Framework `{framework_id}` is not implemented. Available frameworks: {available}")
 
     # This applies to every evaluation model, not to one framework or one
     # known compatibility issue: the repository is continuously updated, so a
@@ -245,8 +252,7 @@ class baseframework(PreTrainedModel):
         """
         if not hasattr(self, "qwen_vl_interface"):
             raise NotImplementedError(
-                f"{type(self).__name__} has no `qwen_vl_interface`. "
-                "Override forward_vlm() to support VLM training."
+                f"{type(self).__name__} has no `qwen_vl_interface`. " "Override forward_vlm() to support VLM training."
             )
         out = self.qwen_vl_interface(**batch)
         return {"vlm_loss": out.loss}

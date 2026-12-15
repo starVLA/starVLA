@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "openlambda": {
+    "url": "https://github.com/LambdaHumanoid/openlambda.git",
+    "revision": "7f7646937bd27245d56b9bc9be6b6cac6653ba1e",
+    "python_package": "lambda0-vla",
+    "import_package": "lambda0"
+  },
+  "starvla_base": "eb4511803ed87c3f85b3791160d3005e6c0d9c2b",
+  "humano_protocol": {
+    "url": "https://github.com/Symbiosis-Robotics/HUMANO.git",
+    "revision": "8022d1af8e5be0e7a30cdfcbac4f15ab6e3707bc",
+    "model_horizon": 50,
+    "returned_horizon": 40,
+    "action_space_id": 5
+  },
+  "simple": {
+    "url": "https://github.com/physical-superintelligence-lab/SIMPLE.git",
+    "observed_revision": "5d6c6a8208468f6aa16bcc73e216e79efffd43ae",
+    "runtime": "Use the openlambda release guide and its lambda0-simple-eval:v1 Docker image",
+    "model_horizon": 50,
+    "action_space_id": 3
+  },
+  "checkpoint_and_simulation_assets": "User-selected; record actual model revision and asset/container hashes per evaluation run. No benchmark scores have been validated by this integration."
+}

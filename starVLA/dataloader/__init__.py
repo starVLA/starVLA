@@ -1,14 +1,14 @@
 import json
 import os
-from accelerate.logging import get_logger
-import numpy as np
-from torch.utils.data import DataLoader
+from pathlib import Path
+
 import numpy as np
 import torch.distributed as dist
-from pathlib import Path
-from starVLA.dataloader.vlm_datasets import make_vlm_dataloader
+from accelerate.logging import get_logger
+from torch.utils.data import DataLoader
 
 logger = get_logger(__name__)
+
 
 def save_dataset_statistics(dataset_statistics, run_dir):
     """Saves a `dataset_statistics.json` file."""
@@ -32,11 +32,17 @@ def save_dataset_statistics(dataset_statistics, run_dir):
     logger.info(f"Saved dataset statistics file at path {out_path}")
 
 
+def build_dataloader(cfg, dataset_py="lerobot_datasets_oxe"):
+    """Build the selected dataset backend and its dataloader."""
 
-def build_dataloader(cfg, dataset_py="lerobot_datasets_oxe"): # TODO now here only is get dataset, we need mv dataloader to here
+    if dataset_py == "lambda0_datasets":
+        from starVLA.dataloader.lambda0_datasets import make_lambda0_dataloader
+
+        return make_lambda0_dataloader(cfg)
 
     if dataset_py == "lerobot_datasets":
-        from starVLA.dataloader.lerobot_datasets import get_vla_dataset, collate_fn
+        from starVLA.dataloader.lerobot_datasets import collate_fn, get_vla_dataset
+
         vla_dataset_cfg = cfg.datasets.vla_data
 
         vla_dataset = get_vla_dataset(
@@ -65,9 +71,11 @@ def build_dataloader(cfg, dataset_py="lerobot_datasets_oxe"): # TODO now here on
             vla_dataset.save_dataset_statistics(output_dir / "dataset_statistics.json")
         return vla_train_dataloader
     elif dataset_py == "vlm_datasets":
+        from starVLA.dataloader.vlm_datasets import make_vlm_dataloader
+
         vlm_data_module = make_vlm_dataloader(cfg)
         vlm_train_dataloader = vlm_data_module["train_dataloader"]
-        
+
         return vlm_train_dataloader
     elif dataset_py == "umi_datasets":
         from starVLA.dataloader.umi_datasets import make_umi_dataloader

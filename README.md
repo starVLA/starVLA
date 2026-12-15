@@ -24,7 +24,7 @@ In StarVLA (also a pun on "start VLA" ),  each functional component (model, data
 <summary><b>Explore our research</b></summary>
 <br>
 
-StarVLA is a powerful and flexible codebase for robotics research. It is also an official implementation of the following work:
+StarVLA is a powerful and flexible codebase for robotics research. It provides implementations and integrations for the following work from our team:
 
 - **StarVLA: A Lego-like Codebase for Vision-Language-Action Model Developing**<br>
   [ Codebase & Infrastructure ] [ StarVLA ] - [ [Paper](https://arxiv.org/abs/2604.05014) ] [ [Project](https://starvla.github.io/) ] [ [Code](https://github.com/starVLA/starVLA) ] [ [Bib](#citation) ]
@@ -33,7 +33,10 @@ StarVLA is a powerful and flexible codebase for robotics research. It is also an
   [ Evaluation ] [ StarVLA-α ] - [ [Paper](https://arxiv.org/abs/2604.11757) ] [ [Code](https://github.com/starVLA/starVLA-alpha) ] [ [Bib](#citation) ]
 
 - **Beyond Data Scaling: Representation-Centric Continued Pre-training for Vision-Language-Action Models**<br>
-  [ Pre-training ] [ VLAct ] - [ [Paper](https://arxiv.org/abs/2608.27550) ] [ [Project](https://starvla.github.io/VLAct/) ] [ [Code](https://github.com/starVLA/VLAct) ] [ [Models](https://huggingface.co/collections/StarVLA/vlact-6a903c2e0c176179da425c96) ] [ [Bib](#citation) ]
+  [ Pre-training ] [ VLAct ] - [ [Paper](https://arxiv.org/abs/2608.27550) ] [ [Project](https://starvla.github.io/VLAct/) ] [ [Code](https://github.com/starVLA/VLAct) ] [ [Models](https://huggingface.co/collections/StarVLA/vlact-6a903c2e0c176179da425c96) ] [ [Bib](#related-work-citations) ]
+
+- **λ₀: Scaling Open-World Egocentric Human Data for Humanoid Loco-Manipulation**<br>
+  [ Humanoid Loco-Manipulation ] [ λ₀ ] - [ [Paper](https://arxiv.org/abs/2610.18950) ] [ [Project](https://lambdahumanoid.github.io/) ] [ [Code](https://github.com/LambdaHumanoid/openlambda) ] [ [Models](https://huggingface.co/lambda-humanoid) ] [ [Bib](#related-work-citations) ]
 
 </details>
 
@@ -42,6 +45,8 @@ StarVLA is a powerful and flexible codebase for robotics research. It is also an
 > **⚠️ Branch notice:** The `starVLA_dev` branch is where we actively merge new features and may be temporarily unstable. For verified results, use the stable `starVLA` branch. Thanks to StarVLA's low-coupling design, switching between branches is painless. We encourage trying `starVLA_dev` and welcome PRs if you spot any issues!
 
 > **💡 Tip:** Files under any `**/bar/` directory are git-ignored, so you can place your custom scripts there (e.g., `examples/simBenchmarks/LIBERO/train_files/bar/my_train.sh`) without polluting the repo.
+
+**[2026/12/14]** 🤖 Added [OpenLambda / λ₀](examples/modelExtensions/OpenLambda/README.md) integration for [SIMPLE](examples/simBenchmarks/SIMPLE) and [HUMANO](examples/simBenchmarks/HUMANO), with starVLA fine-tuning recipes and upstream simulation evaluation entry points.
 
 **[2026/09/05]** 🏠 We have updated the [RoboCasa365 (PandaOmron) integration](examples/simBenchmarks/Robocasa_365) with a consolidated data, training, and evaluation guide and a 50-task local research snapshot covering StarVLA-OFT, StarVLA-PI, and StarVLA-GR00T. The best selected local result is **StarVLA-PI at 40.64% (1,016/2,500)**. These target-task/target-kitchen results are provided for research reference and are not official RoboCasa leaderboard submissions.
 
@@ -392,22 +397,9 @@ Note: To ensure better compatibility with already released checkpoints, we are c
 
 StarVLA is released under the MIT License, which permits commercial use, modification, distribution, and private use. Rebases are allowed for forks and feature branches; when rebasing from upstream StarVLA, use descriptive commit messages (e.g., "chore: rebase from StarVLA") and keep at least the two latest upstream commits as separate. See [License](LICENSE) for details.
 
+**StarVLA and StarVLA-α**
+
 ```bibtex
-
-@article{yang2026beyond,
-  title={Beyond Data Scaling: Representation-Centric Continued Pre-training for Vision-Language-Action Models},
-  author={Yang, Senqiao and Wang, Chengyao and Chen, Yuxin and Wang, Zixuan and Tang, Longxiang and Gui, Haokun and Ye, Jinhui and Lu, Changsheng and Wu, Xiaoyang and Zhu, Mingkang and others},
-  journal={arXiv preprint arXiv:2608.27550},
-  year={2026}
-}
-
-@inproceedings{ye2026starvla,
-  title={StarVLA-$$\backslash$alpha $: Reducing Complexity in Vision-Language-Action Systems},
-  author={Ye, Jinhui and Gao, Ning and Yang, Senqiao and Zheng, Jinliang and Wang, Zixuan and Chen, Yuxin and Chen, Pengguang and Chen, Yilun and Liu, Shu and Jia, Jiaya},
-  booktitle = {European Conference on Computer Vision (ECCV)},
-  year      = {2026}
-}
-
 @article{community2026starvla,
   title={StarVLA: A Lego-like Codebase for Vision-Language-Action Model Developing},
   author={{StarVLA Community}},
@@ -417,7 +409,38 @@ StarVLA is released under the MIT License, which permits commercial use, modific
   archivePrefix={arXiv},
   primaryClass={cs.RO}
 }
+
+@inproceedings{ye2026starvla,
+  title={StarVLA-$\alpha$: Reducing Complexity in Vision-Language-Action Systems},
+  author={Ye, Jinhui and Gao, Ning and Yang, Senqiao and Zheng, Jinliang and Wang, Zixuan and Chen, Yuxin and Chen, Pengguang and Chen, Yilun and Liu, Shu and Jia, Jiaya},
+  booktitle = {European Conference on Computer Vision (ECCV)},
+  year      = {2026}
+}
 ```
+
+<details id="related-work-citations">
+<summary><b>Related work citations (VLAct, λ₀)</b></summary>
+
+```bibtex
+@article{yang2026beyond,
+  title={Beyond Data Scaling: Representation-Centric Continued Pre-training for Vision-Language-Action Models},
+  author={Yang, Senqiao and Wang, Chengyao and Chen, Yuxin and Wang, Zixuan and Tang, Longxiang and Gui, Haokun and Ye, Jinhui and Lu, Changsheng and Wu, Xiaoyang and Zhu, Mingkang and others},
+  journal={arXiv preprint arXiv:2608.27550},
+  year={2026}
+}
+
+@misc{lambdahumanoidteam2026lambda0scalingopenworldegocentric,
+  title         = {$\lambda_0$: Scaling Open-World Egocentric Human Data for Humanoid Loco-Manipulation},
+  author        = {{Lambda-humanoid Team}},
+  year          = {2026},
+  eprint        = {2610.18950},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.RO},
+  url           = {https://arxiv.org/abs/2610.18950},
+}
+```
+
+</details>
 
 ## Acknowledgements
 This project draws inspiration and references from several notable open-source initiatives, including:
