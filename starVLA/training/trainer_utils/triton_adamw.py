@@ -14,6 +14,7 @@ Accelerates mixed BF16/FP32 full-parameter training across all StarVLA framework
 
 from __future__ import annotations
 
+import os
 from typing import Optional
 
 import numpy as np
@@ -281,6 +282,16 @@ if _HAS_TRITON:
                 tl.store(v_base + offs, v_out, mask=mask)
                 tl.store(p_base + offs, p_out, mask=mask)
 
+    @triton.jit
+    def _mt_inc_step_fp32_kernel(step_ptrs_ptr, n_tensors, BLOCK: tl.constexpr):
+        pid = tl.program_id(0)
+        offs = pid * BLOCK + tl.arange(0, BLOCK)
+        mask = offs < n_tensors
+        ptrs = tl.load(step_ptrs_ptr + offs, mask=mask, other=0)
+        f_ptrs = ptrs.to(tl.pointer_type(tl.float32))
+        vals = tl.load(f_ptrs, mask=mask, other=0.0)
+        tl.store(f_ptrs, vals + 1.0, mask=mask)
+
 
 class _DtypeBucket:
     """Cached static chunk table + pinned pointer staging buffers for one dtype group."""
@@ -297,13 +308,16 @@ class _DtypeBucket:
         "p_base_gpu",
         "m_base_gpu",
         "v_base_gpu",
-        "g_base_pin",
+        "g_base_pins",
+        "_g_pin_slot",
         "g_base_gpu",
-        "lr_pin",
+        "lr_pins",
+        "_lr_pin_slot",
         "lr_gpu",
         "norm_sq_buf",
         "step_tensors",
         "state_ready",
+        "_last_g_ptrs",
     )
 
     CHUNK_U64 = 4096
@@ -331,13 +345,22 @@ class _DtypeBucket:
         self.p_base_gpu = torch.tensor([p.data_ptr() for p in self.params], device=device, dtype=torch.int64)
         self.m_base_gpu = None
         self.v_base_gpu = None
-        self.g_base_pin = torch.empty((n_p,), dtype=torch.int64, pin_memory=True)
+        self.g_base_pins = (
+            torch.empty((n_p,), dtype=torch.int64, pin_memory=True),
+            torch.empty((n_p,), dtype=torch.int64, pin_memory=True),
+        )
+        self._g_pin_slot = 0
         self.g_base_gpu = torch.empty((n_p,), device=device, dtype=torch.int64)
-        self.lr_pin = torch.empty((n_p,), dtype=torch.float32, pin_memory=True)
+        self.lr_pins = (
+            torch.empty((n_p,), dtype=torch.float32, pin_memory=True),
+            torch.empty((n_p,), dtype=torch.float32, pin_memory=True),
+        )
+        self._lr_pin_slot = 0
         self.lr_gpu = torch.empty((n_p,), device=device, dtype=torch.float32)
         self.norm_sq_buf = torch.empty((self.num_chunks,), device=device, dtype=torch.float32)
         self.step_tensors: list[torch.Tensor] = []
         self.state_ready = False
+        self._last_g_ptrs = None
 
     def ensure_state(self, opt: torch.optim.AdamW):
         if self.state_ready:
@@ -359,21 +382,34 @@ class _DtypeBucket:
         self.step_tensors = steps
         self.state_ready = True
 
-    def refresh_grad_ptrs(self) -> bool:
-        g_np = self.g_base_pin.numpy()
+    def refresh_grad_ptrs(self, non_blocking: bool = True) -> bool:
+        changed = self._last_g_ptrs is None
+        cur_ptrs = []
         for i, p in enumerate(self.params):
             g = p.grad
             if g is None or not g.is_contiguous() or (g.data_ptr() & 7) != 0:
                 return False
-            g_np[i] = g.data_ptr()
-        self.g_base_gpu.copy_(self.g_base_pin, non_blocking=True)
+            ptr = g.data_ptr()
+            cur_ptrs.append(ptr)
+            if not changed and ptr != self._last_g_ptrs[i]:
+                changed = True
+        if changed:
+            pin = self.g_base_pins[self._g_pin_slot]
+            self._g_pin_slot ^= 1
+            g_np = pin.numpy()
+            for i, ptr in enumerate(cur_ptrs):
+                g_np[i] = ptr
+            self.g_base_gpu.copy_(pin, non_blocking=non_blocking)
+            self._last_g_ptrs = tuple(cur_ptrs)
         return True
 
     def refresh_lrs(self, group_lrs: list[float]):
-        lr_np = self.lr_pin.numpy()
+        pin = self.lr_pins[self._lr_pin_slot]
+        self._lr_pin_slot ^= 1
+        lr_np = pin.numpy()
         for i, gidx in enumerate(self.group_slices):
             lr_np[i] = group_lrs[gidx]
-        self.lr_gpu.copy_(self.lr_pin, non_blocking=True)
+        self.lr_gpu.copy_(pin, non_blocking=True)
 
 
 class TritonFusedAdamW(torch.optim.AdamW):
@@ -386,6 +422,14 @@ class TritonFusedAdamW(torch.optim.AdamW):
         self._triton_step_count = 0
         self._triton_one_gpu: Optional[torch.Tensor] = None
         self._triton_grad_ptrs_fresh = False
+        self._triton_plan_validated = False
+        self._opt_fast_step = os.environ.get("OPT_TRITON_ADAMW_FAST_STEP", "0") == "1"
+        self._step_ptrs_gpu: Optional[torch.Tensor] = None
+        self._step_ptrs_plan_id = None
+        self._overlap_stream: Optional[torch.cuda.Stream] = None
+        self._overlap_done_event: Optional[torch.cuda.Event] = None
+        self._overlap_split = None
+        self._overlap_pending = None
 
     def _can_use_triton_fastpath(self) -> bool:
         if not _HAS_TRITON or not torch.cuda.is_available():
@@ -485,15 +529,171 @@ class TritonFusedAdamW(torch.optim.AdamW):
         self._triton_plan = plan
         return plan
 
+    def _get_or_build_overlap_split(self, plan, deferred_param_ids: frozenset):
+        key = (id(plan), deferred_param_ids)
+        cached = self._overlap_split
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        dev = plan["device"]
+
+        def _split_bucket(bucket):
+            if bucket is None:
+                return None, None
+            r_list, d_list = [], []
+            for p, gidx in zip(bucket.params, bucket.group_slices):
+                if id(p) in deferred_param_ids:
+                    d_list.append((p, gidx))
+                else:
+                    r_list.append((p, gidx))
+            r_b = _DtypeBucket(r_list, is_bf16=bucket.is_bf16, device=dev) if r_list else None
+            d_b = _DtypeBucket(d_list, is_bf16=bucket.is_bf16, device=dev) if d_list else None
+            return r_b, d_b
+
+        r_bf, d_bf = _split_bucket(plan["bf"])
+        r_fp, d_fp = _split_bucket(plan["fp"])
+        r_tail = [(p, g) for p, g in plan["tail"] if id(p) not in deferred_param_ids]
+        d_tail = [(p, g) for p, g in plan["tail"] if id(p) in deferred_param_ids]
+        split = {
+            "r_bf": r_bf,
+            "d_bf": d_bf,
+            "r_fp": r_fp,
+            "d_fp": d_fp,
+            "r_tail": r_tail,
+            "d_tail": d_tail,
+        }
+        self._overlap_split = (key, split)
+        return split
+
+    @torch.no_grad()
+    def start_overlap_grad_norm(self, ev_ready: torch.cuda.Event, deferred_param_ids: frozenset):
+        """Launch squared L2 grad norm for all ready (non-vision/non-embed) params on a side stream."""
+        self._overlap_pending = None
+        plan = self._triton_plan
+        if plan is None or not self._can_use_triton_fastpath():
+            return
+        split = self._get_or_build_overlap_split(plan, deferred_param_ids)
+        r_bf = split["r_bf"]
+        r_fp = split["r_fp"]
+        r_tail = split["r_tail"]
+        if r_bf is None and r_fp is None and not r_tail:
+            return
+        for p, _ in r_tail:
+            if p.grad is None:
+                return
+
+        dev = plan["device"]
+        if self._overlap_stream is None or self._overlap_stream.device != dev:
+            self._overlap_stream = torch.cuda.Stream(device=dev)
+            self._overlap_done_event = torch.cuda.Event()
+
+        s = self._overlap_stream
+        s.wait_event(ev_ready)
+        with torch.cuda.stream(s):
+            if r_bf is not None and not r_bf.refresh_grad_ptrs():
+                return
+            if r_fp is not None and not r_fp.refresh_grad_ptrs():
+                return
+            sq_terms = []
+            if r_bf is not None:
+                _mt_norm_sq_bf16_u64_kernel[(r_bf.num_chunks,)](
+                    r_bf.chunk_tidx,
+                    r_bf.chunk_off,
+                    r_bf.chunk_len,
+                    r_bf.g_base_gpu,
+                    r_bf.norm_sq_buf,
+                    CHUNK_U64=r_bf.CHUNK_U64,
+                    BLOCK_U64=r_bf.BLOCK_U64,
+                    num_warps=8,
+                )
+                sq_terms.append(r_bf.norm_sq_buf.sum())
+            if r_fp is not None:
+                _mt_norm_sq_fp32_u64_kernel[(r_fp.num_chunks,)](
+                    r_fp.chunk_tidx,
+                    r_fp.chunk_off,
+                    r_fp.chunk_len,
+                    r_fp.g_base_gpu,
+                    r_fp.norm_sq_buf,
+                    CHUNK_U64=r_fp.CHUNK_U64,
+                    BLOCK_U64=r_fp.BLOCK_U64,
+                    num_warps=8,
+                )
+                sq_terms.append(r_fp.norm_sq_buf.sum())
+            for p, _ in r_tail:
+                g = p.grad.float()
+                sq_terms.append((g * g).sum())
+            ready_sq = sq_terms[0]
+            for t in sq_terms[1:]:
+                ready_sq = ready_sq + t
+            self._overlap_done_event.record(s)
+        self._overlap_pending = (ready_sq, split, id(plan))
+
     @torch.no_grad()
     def compute_grad_norm_and_inv_scale(self, max_norm: float) -> Optional[torch.Tensor]:
         """Compute global L2 grad norm via U64 Triton kernels and return GPU ``inv_clip_scale``."""
+        pending = self._overlap_pending
+        self._overlap_pending = None
         if not self._can_use_triton_fastpath():
             return None
         plan = self._get_or_build_plan()
         if plan is None:
             return None
         dev = plan["device"]
+
+        # Fast path: combine overlapped ready_sq with remaining deferred (vision + embed) params
+        if pending is not None and pending[2] == id(plan):
+            ready_sq, split, _ = pending
+            sq_terms = []
+            ok = True
+            d_bf = split["d_bf"]
+            if d_bf is not None:
+                if d_bf.refresh_grad_ptrs():
+                    _mt_norm_sq_bf16_u64_kernel[(d_bf.num_chunks,)](
+                        d_bf.chunk_tidx,
+                        d_bf.chunk_off,
+                        d_bf.chunk_len,
+                        d_bf.g_base_gpu,
+                        d_bf.norm_sq_buf,
+                        CHUNK_U64=d_bf.CHUNK_U64,
+                        BLOCK_U64=d_bf.BLOCK_U64,
+                        num_warps=8,
+                    )
+                    sq_terms.append(d_bf.norm_sq_buf.sum())
+                else:
+                    ok = False
+            d_fp = split["d_fp"]
+            if ok and d_fp is not None:
+                if d_fp.refresh_grad_ptrs():
+                    _mt_norm_sq_fp32_u64_kernel[(d_fp.num_chunks,)](
+                        d_fp.chunk_tidx,
+                        d_fp.chunk_off,
+                        d_fp.chunk_len,
+                        d_fp.g_base_gpu,
+                        d_fp.norm_sq_buf,
+                        CHUNK_U64=d_fp.CHUNK_U64,
+                        BLOCK_U64=d_fp.BLOCK_U64,
+                        num_warps=8,
+                    )
+                    sq_terms.append(d_fp.norm_sq_buf.sum())
+                else:
+                    ok = False
+            if ok:
+                for p, _ in split["d_tail"]:
+                    if p.grad is None:
+                        ok = False
+                        break
+                    g = p.grad.float()
+                    sq_terms.append((g * g).sum())
+            torch.cuda.current_stream(dev).wait_event(self._overlap_done_event)
+            if ok:
+                total_sq = ready_sq
+                for t in sq_terms:
+                    total_sq = total_sq + t
+                total_norm = torch.sqrt(total_sq)
+                inv_scale = (float(max_norm) / (total_norm + 1e-6)).clamp(max=1.0).to(dtype=torch.float32)
+                self._triton_grad_ptrs_fresh = False
+                self._triton_plan_validated = True
+                return inv_scale
+
         sq_terms = []
         bf = plan["bf"]
         if bf is not None:
@@ -536,13 +736,16 @@ class TritonFusedAdamW(torch.optim.AdamW):
         total_norm = torch.sqrt(total_sq)
         inv_scale = (float(max_norm) / (total_norm + 1e-6)).clamp(max=1.0).to(dtype=torch.float32)
         self._triton_grad_ptrs_fresh = True
+        self._triton_plan_validated = True
         return inv_scale
 
     @torch.no_grad()
     def step(self, closure=None):
         inv_scale = self._triton_inv_grad_scale
+        self._overlap_pending = None
         if closure is not None or not self._can_use_triton_fastpath():
             self._triton_grad_ptrs_fresh = False
+            self._triton_plan_validated = False
             if inv_scale is not None:
                 # Fallback: scale grads directly if fast path unavailable
                 for g in self.param_groups:
@@ -551,7 +754,11 @@ class TritonFusedAdamW(torch.optim.AdamW):
                             p.grad.mul_(inv_scale.to(device=p.grad.device, dtype=p.grad.dtype))
             return super().step(closure=closure)
 
-        plan = self._get_or_build_plan()
+        if self._triton_plan_validated and self._triton_plan is not None:
+            plan = self._triton_plan
+        else:
+            plan = self._get_or_build_plan()
+        self._triton_plan_validated = False
         if plan is None:
             self._triton_grad_ptrs_fresh = False
             return super().step(closure=closure)
@@ -662,5 +869,17 @@ class TritonFusedAdamW(torch.optim.AdamW):
             all_step_tensors.append(st["step"])
 
         if all_step_tensors:
-            torch._foreach_add_(all_step_tensors, 1.0)
+            if self._opt_fast_step:
+                if self._step_ptrs_gpu is None or self._step_ptrs_plan_id != id(plan):
+                    self._step_ptrs_gpu = torch.tensor(
+                        [t.data_ptr() for t in all_step_tensors], device=dev, dtype=torch.int64
+                    )
+                    self._step_ptrs_plan_id = id(plan)
+                n_st = self._step_ptrs_gpu.numel()
+                BLOCK_ST = 256
+                _mt_inc_step_fp32_kernel[((n_st + BLOCK_ST - 1) // BLOCK_ST,)](
+                    self._step_ptrs_gpu, n_st, BLOCK=BLOCK_ST
+                )
+            else:
+                torch._foreach_add_(all_step_tensors, 1.0)
         return None

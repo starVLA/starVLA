@@ -39,28 +39,100 @@ def _qwen3_rms_norm_fn(x: torch.Tensor, weight: torch.Tensor, eps: float) -> tor
 
 
 _QWEN_LLM_LINEAR_FN = F.linear
+_QWEN_LLM_PAIR_FN = None
+_QWEN_LLM_TRIPLE_FN = None
 _QWEN_VIS_LINEAR_FN = F.linear
+_QWEN_TRITON_RMSNORM_FN = None
+_QWEN_TRITON_RMSNORM_RES_FN = None
+_QWEN_TRITON_ADD_RMSNORM_FN = None
+_QWEN_TRITON_QK_ROPE_FN = None
+_QWEN_VIS_TRITON_LN_RES_FN = None
+_QWEN_VIS_TRITON_ADD_LN_FN = None
+_QWEN_VIS_TRITON_QKV_ROPE_FN = None
 
 
 def _configure_qwen_cublaslt_linears():
-    global _QWEN_LLM_LINEAR_FN, _QWEN_VIS_LINEAR_FN
+    global _QWEN_LLM_LINEAR_FN, _QWEN_LLM_PAIR_FN, _QWEN_LLM_TRIPLE_FN, _QWEN_VIS_LINEAR_FN
+    global _QWEN_TRITON_RMSNORM_FN, _QWEN_TRITON_RMSNORM_RES_FN, _QWEN_TRITON_ADD_RMSNORM_FN, _QWEN_TRITON_QK_ROPE_FN
+    global _QWEN_VIS_TRITON_LN_RES_FN, _QWEN_VIS_TRITON_ADD_LN_FN, _QWEN_VIS_TRITON_QKV_ROPE_FN
     use_llm = os.environ.get("OPT_CUBLASLT_LLM", "0") == "1" or os.environ.get("OPT_CUBLASLT_LINEAR", "0") == "1"
     use_vis = os.environ.get("OPT_CUBLASLT_VISION", "0") == "1"
+    use_par = os.environ.get("OPT_CUBLASLT_PAR_STREAMS", "0") == "1"
+    use_triton_k = os.environ.get("OPT_QWEN_TRITON_KERNELS", "0") == "1"
+    use_vis_triton = os.environ.get("OPT_QWEN_VIS_TRITON", "0") == "1"
+
+    _QWEN_TRITON_RMSNORM_FN = None
+    _QWEN_TRITON_RMSNORM_RES_FN = None
+    _QWEN_TRITON_ADD_RMSNORM_FN = None
+    _QWEN_TRITON_QK_ROPE_FN = None
+    _QWEN_VIS_TRITON_LN_RES_FN = None
+    _QWEN_VIS_TRITON_ADD_LN_FN = None
+    _QWEN_VIS_TRITON_QKV_ROPE_FN = None
+    if use_triton_k or use_vis_triton:
+        try:
+            from starVLA.model.modules.vlm.qwen3_triton_ops import (
+                is_available as qwen3_triton_avail,
+                qwen3_add_rmsnorm_triton,
+                qwen3_qk_rmsnorm_rope_triton,
+                qwen3_rmsnorm_res_triton,
+                qwen3_rmsnorm_triton,
+                qwen3_vis_add_ln_triton,
+                qwen3_vis_ln_res_triton,
+                qwen3_vis_qkv_rope_triton,
+            )
+            if qwen3_triton_avail():
+                if use_triton_k:
+                    _QWEN_TRITON_RMSNORM_FN = qwen3_rmsnorm_triton
+                    _QWEN_TRITON_RMSNORM_RES_FN = qwen3_rmsnorm_res_triton
+                    _QWEN_TRITON_ADD_RMSNORM_FN = qwen3_add_rmsnorm_triton
+                    _QWEN_TRITON_QK_ROPE_FN = qwen3_qk_rmsnorm_rope_triton
+                if use_vis_triton:
+                    _QWEN_VIS_TRITON_LN_RES_FN = qwen3_vis_ln_res_triton
+                    _QWEN_VIS_TRITON_ADD_LN_FN = qwen3_vis_add_ln_triton
+                    _QWEN_VIS_TRITON_QKV_ROPE_FN = qwen3_vis_qkv_rope_triton
+        except Exception:
+            pass
+
     if use_llm or use_vis:
         try:
-            from starVLA.model.modules.cublaslt_linear import cublaslt_linear_fast, is_available
+            from starVLA.model.modules.cublaslt_linear import (
+                cublaslt_linear_fast,
+                cublaslt_linear_pair_fast,
+                cublaslt_linear_triple_fast,
+                is_available,
+            )
             if is_available():
                 _QWEN_LLM_LINEAR_FN = cublaslt_linear_fast if use_llm else F.linear
+                _QWEN_LLM_PAIR_FN = cublaslt_linear_pair_fast if (use_llm and use_par) else None
+                _QWEN_LLM_TRIPLE_FN = cublaslt_linear_triple_fast if (use_llm and use_par) else None
                 _QWEN_VIS_LINEAR_FN = cublaslt_linear_fast if use_vis else F.linear
                 return
         except Exception:
             pass
     _QWEN_LLM_LINEAR_FN = F.linear
+    _QWEN_LLM_PAIR_FN = None
+    _QWEN_LLM_TRIPLE_FN = None
     _QWEN_VIS_LINEAR_FN = F.linear
 
 
 def _qwen_llm_linear(x: torch.Tensor, w: torch.Tensor, b: Optional[torch.Tensor] = None) -> torch.Tensor:
     return _QWEN_LLM_LINEAR_FN(x, w, b)
+
+
+def _qwen_llm_linear_pair(x: torch.Tensor, w1: torch.Tensor, w2: torch.Tensor):
+    if _QWEN_LLM_PAIR_FN is not None:
+        return _QWEN_LLM_PAIR_FN(x, w1, w2)
+    return _QWEN_LLM_LINEAR_FN(x, w1, None), _QWEN_LLM_LINEAR_FN(x, w2, None)
+
+
+def _qwen_llm_linear_triple(x: torch.Tensor, w1: torch.Tensor, w2: torch.Tensor, w3: torch.Tensor):
+    if _QWEN_LLM_TRIPLE_FN is not None:
+        return _QWEN_LLM_TRIPLE_FN(x, w1, w2, w3)
+    return (
+        _QWEN_LLM_LINEAR_FN(x, w1, None),
+        _QWEN_LLM_LINEAR_FN(x, w2, None),
+        _QWEN_LLM_LINEAR_FN(x, w3, None),
+    )
 
 
 def _qwen_vis_linear(x: torch.Tensor, w: torch.Tensor, b: Optional[torch.Tensor] = None) -> torch.Tensor:
@@ -88,13 +160,25 @@ def _qwen3_decoder_layer_gqa_eager(
     head_dim: int,
     scaling: float,
 ) -> torch.Tensor:
-    residual = hidden_states
-    h = _qwen3_rms_norm_fn(hidden_states, w_in_ln, eps)
+    if _QWEN_TRITON_RMSNORM_RES_FN is not None:
+        residual, h = _QWEN_TRITON_RMSNORM_RES_FN(hidden_states, w_in_ln, eps)
+    elif _QWEN_TRITON_RMSNORM_FN is not None:
+        residual = hidden_states
+        h = _QWEN_TRITON_RMSNORM_FN(hidden_states, w_in_ln, eps)
+    else:
+        residual = hidden_states
+        h = _qwen3_rms_norm_fn(hidden_states, w_in_ln, eps)
     bsz, seq_len, _ = h.shape
-    q = _qwen3_rms_norm_fn(_qwen_llm_linear(h, w_q).view(bsz, seq_len, num_heads, head_dim), w_q_norm, eps).transpose(1, 2)
-    k = _qwen3_rms_norm_fn(_qwen_llm_linear(h, w_k).view(bsz, seq_len, num_kv_heads, head_dim), w_k_norm, eps).transpose(1, 2)
-    v = _qwen_llm_linear(h, w_v).view(bsz, seq_len, num_kv_heads, head_dim).transpose(1, 2)
-    q, k = apply_rotary_pos_emb(q, k, cos, sin)
+    q_lin, k_lin, v_lin = _qwen_llm_linear_triple(h, w_q, w_k, w_v)
+    q_lin = q_lin.view(bsz, seq_len, num_heads, head_dim)
+    k_lin = k_lin.view(bsz, seq_len, num_kv_heads, head_dim)
+    v = v_lin.view(bsz, seq_len, num_kv_heads, head_dim).transpose(1, 2)
+    if _QWEN_TRITON_QK_ROPE_FN is not None:
+        q, k = _QWEN_TRITON_QK_ROPE_FN(q_lin, k_lin, w_q_norm, w_k_norm, cos, sin, eps)
+    else:
+        q = _qwen3_rms_norm_fn(q_lin, w_q_norm, eps).transpose(1, 2)
+        k = _qwen3_rms_norm_fn(k_lin, w_k_norm, eps).transpose(1, 2)
+        q, k = apply_rotary_pos_emb(q, k, cos, sin)
     attn_out = F.scaled_dot_product_attention(
         q,
         k,
@@ -106,10 +190,15 @@ def _qwen3_decoder_layer_gqa_eager(
         enable_gqa=(num_heads != num_kv_heads),
     )
     attn_out = attn_out.transpose(1, 2).reshape(bsz, seq_len, num_heads * head_dim)
-    h = residual + _qwen_llm_linear(attn_out, w_o)
-    residual2 = h
-    h2 = _qwen3_rms_norm_fn(h, w_post_ln, eps)
-    mlp_out = _qwen_llm_linear(F.silu(_qwen_llm_linear(h2, w_gate)) * _qwen_llm_linear(h2, w_up), w_down)
+    o_out = _qwen_llm_linear(attn_out, w_o)
+    if _QWEN_TRITON_ADD_RMSNORM_FN is not None:
+        residual2, h2 = _QWEN_TRITON_ADD_RMSNORM_FN(residual, o_out, w_post_ln, eps)
+    else:
+        h = residual + o_out
+        residual2 = h
+        h2 = _qwen3_rms_norm_fn(h, w_post_ln, eps)
+    gate_out, up_out = _qwen_llm_linear_pair(h2, w_gate, w_up)
+    mlp_out = _qwen_llm_linear(F.silu(gate_out) * up_out, w_down)
     return residual2 + mlp_out
 
 
@@ -135,13 +224,25 @@ def _qwen3_decoder_layer_eager(
     head_dim: int,
     scaling: float,
 ) -> torch.Tensor:
-    residual = hidden_states
-    h = _qwen3_rms_norm_fn(hidden_states, w_in_ln, eps)
+    if _QWEN_TRITON_RMSNORM_RES_FN is not None:
+        residual, h = _QWEN_TRITON_RMSNORM_RES_FN(hidden_states, w_in_ln, eps)
+    elif _QWEN_TRITON_RMSNORM_FN is not None:
+        residual = hidden_states
+        h = _QWEN_TRITON_RMSNORM_FN(hidden_states, w_in_ln, eps)
+    else:
+        residual = hidden_states
+        h = _qwen3_rms_norm_fn(hidden_states, w_in_ln, eps)
     bsz, seq_len, _ = h.shape
-    q = _qwen3_rms_norm_fn(_qwen_llm_linear(h, w_q).view(bsz, seq_len, num_heads, head_dim), w_q_norm, eps).transpose(1, 2)
-    k = _qwen3_rms_norm_fn(_qwen_llm_linear(h, w_k).view(bsz, seq_len, num_kv_heads, head_dim), w_k_norm, eps).transpose(1, 2)
-    v = _qwen_llm_linear(h, w_v).view(bsz, seq_len, num_kv_heads, head_dim).transpose(1, 2)
-    q, k = apply_rotary_pos_emb(q, k, cos, sin)
+    q_lin, k_lin, v_lin = _qwen_llm_linear_triple(h, w_q, w_k, w_v)
+    q_lin = q_lin.view(bsz, seq_len, num_heads, head_dim)
+    k_lin = k_lin.view(bsz, seq_len, num_kv_heads, head_dim)
+    v = v_lin.view(bsz, seq_len, num_kv_heads, head_dim).transpose(1, 2)
+    if _QWEN_TRITON_QK_ROPE_FN is not None:
+        q, k = _QWEN_TRITON_QK_ROPE_FN(q_lin, k_lin, w_q_norm, w_k_norm, cos, sin, eps)
+    else:
+        q = _qwen3_rms_norm_fn(q_lin, w_q_norm, eps).transpose(1, 2)
+        k = _qwen3_rms_norm_fn(k_lin, w_k_norm, eps).transpose(1, 2)
+        q, k = apply_rotary_pos_emb(q, k, cos, sin)
     n_rep = num_heads // num_kv_heads
     if n_rep != 1:
         k = repeat_kv(k, n_rep)
@@ -156,10 +257,15 @@ def _qwen3_decoder_layer_eager(
         scale=scaling,
     )
     attn_out = attn_out.transpose(1, 2).reshape(bsz, seq_len, num_heads * head_dim)
-    h = residual + _qwen_llm_linear(attn_out, w_o)
-    residual2 = h
-    h2 = _qwen3_rms_norm_fn(h, w_post_ln, eps)
-    mlp_out = _qwen_llm_linear(F.silu(_qwen_llm_linear(h2, w_gate)) * _qwen_llm_linear(h2, w_up), w_down)
+    o_out = _qwen_llm_linear(attn_out, w_o)
+    if _QWEN_TRITON_ADD_RMSNORM_FN is not None:
+        residual2, h2 = _QWEN_TRITON_ADD_RMSNORM_FN(residual, o_out, w_post_ln, eps)
+    else:
+        h = residual + o_out
+        residual2 = h
+        h2 = _qwen3_rms_norm_fn(h, w_post_ln, eps)
+    gate_out, up_out = _qwen_llm_linear_pair(h2, w_gate, w_up)
+    mlp_out = _qwen_llm_linear(F.silu(gate_out) * up_out, w_down)
     return residual2 + mlp_out
 
 
@@ -186,17 +292,28 @@ def _qwen3_vision_block_eager(
     act_approximate: str,
 ) -> torch.Tensor:
     dim = hidden_states.shape[-1]
-    h = F.layer_norm(hidden_states, (dim,), norm1_w, norm1_b, 1e-6)
+    if _QWEN_VIS_TRITON_LN_RES_FN is not None:
+        hidden_states, h = _QWEN_VIS_TRITON_LN_RES_FN(hidden_states, norm1_w, norm1_b, 1e-6)
+    else:
+        h = F.layer_norm(hidden_states, (dim,), norm1_w, norm1_b, 1e-6)
     seq_len = h.shape[0]
-    q, k, v = _qwen_vis_linear(h, qkv_w, qkv_b).reshape(seq_len, 3, num_heads, head_dim).permute(1, 0, 2, 3).unbind(0)
-    q, k = apply_rotary_pos_emb_vision(q, k, cos, sin)
-    q = q.view(n_chunks, chunk_len, num_heads, head_dim).transpose(1, 2)
-    k = k.view(n_chunks, chunk_len, num_heads, head_dim).transpose(1, 2)
-    v = v.view(n_chunks, chunk_len, num_heads, head_dim).transpose(1, 2)
+    qkv = _qwen_vis_linear(h, qkv_w, qkv_b)
+    if _QWEN_VIS_TRITON_QKV_ROPE_FN is not None:
+        q, k, v = _QWEN_VIS_TRITON_QKV_ROPE_FN(qkv, cos, sin, n_chunks, chunk_len, num_heads, head_dim)
+    else:
+        q, k, v = qkv.reshape(seq_len, 3, num_heads, head_dim).permute(1, 0, 2, 3).unbind(0)
+        q, k = apply_rotary_pos_emb_vision(q, k, cos, sin)
+        q = q.view(n_chunks, chunk_len, num_heads, head_dim).transpose(1, 2)
+        k = k.view(n_chunks, chunk_len, num_heads, head_dim).transpose(1, 2)
+        v = v.view(n_chunks, chunk_len, num_heads, head_dim).transpose(1, 2)
     attn_out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=False)
     attn_out = attn_out.transpose(1, 2).reshape(seq_len, dim)
-    hidden_states = hidden_states + _qwen_vis_linear(attn_out, proj_w, proj_b)
-    h2 = F.layer_norm(hidden_states, (dim,), norm2_w, norm2_b, 1e-6)
+    proj_out = _qwen_vis_linear(attn_out, proj_w, proj_b)
+    if _QWEN_VIS_TRITON_ADD_LN_FN is not None:
+        hidden_states, h2 = _QWEN_VIS_TRITON_ADD_LN_FN(hidden_states, proj_out, norm2_w, norm2_b, 1e-6)
+    else:
+        hidden_states = hidden_states + proj_out
+        h2 = F.layer_norm(hidden_states, (dim,), norm2_w, norm2_b, 1e-6)
     mlp_out = _qwen_vis_linear(F.gelu(_qwen_vis_linear(h2, fc1_w, fc1_b), approximate=act_approximate), fc2_w, fc2_b)
     return hidden_states + mlp_out
 
@@ -357,10 +474,12 @@ class _QWen3_VL_Interface(nn.Module):
         self._opt_max_autotune = os.environ.get("OPT_QWEN_MAX_AUTOTUNE", "0") == "1"
         self._opt_vis_cudagraph = os.environ.get("OPT_VIS_CUDAGRAPH", "0") == "1"
         self._opt_llm_cudagraph = os.environ.get("OPT_LLM_CUDAGRAPH", "0") == "1"
+        self._opt_qwen_fast_forward = os.environ.get("OPT_QWEN_FAST_FORWARD", "0") == "1"
         self._opt_stacked_hs = os.environ.get("OPT_FAST_PROJECTORS_V2", "0") == "1"
         self._want_stacked_hs = False
         self._vis_cg_runner = None
         self._llm_cg_runner = None
+        self._on_vis_bwd_launched = None
         self._staged_cpu_lock = threading.Lock()
         self._staged_cpu_cache = {}
         if self._opt_vis_cudagraph or self._opt_llm_cudagraph:
@@ -708,7 +827,13 @@ class _QWen3_VL_Interface(nn.Module):
                         self_v._starvla_cached_cg_params = vis_params
                     dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()
                     cg_key = (tuple(hidden_states.shape), hidden_states.dtype, thw_key, dev_idx)
-                    outs = self._vis_cg_runner.run(cg_key, _vis_body, (hidden_states,), vis_params)
+                    outs = self._vis_cg_runner.run(
+                        cg_key,
+                        _vis_body,
+                        (hidden_states,),
+                        vis_params,
+                        post_bwd_launch_fn=self._on_vis_bwd_launched,
+                    )
                     return outs[0], list(outs[1:])
 
                 outs = _vis_body(hidden_states)
@@ -855,8 +980,14 @@ class _QWen3_VL_Interface(nn.Module):
                         and not kw.get("output_attentions", False)
                         and kw.get("return_dict", True) is not False
                     ):
+                        direct_vis_idx = getattr(self_lm, "_starvla_direct_vis_idx", None)
                         active = getattr(self_lm, "_starvla_active_vis_idx", None)
-                        has_ds = (
+                        has_ds_direct = (
+                            deepstack_visual_embeds is not None
+                            and len(deepstack_visual_embeds) > 0
+                            and direct_vis_idx is not None
+                        )
+                        has_ds = has_ds_direct or (
                             deepstack_visual_embeds is not None
                             and len(deepstack_visual_embeds) > 0
                             and visual_pos_masks is not None
@@ -877,7 +1008,7 @@ class _QWen3_VL_Interface(nn.Module):
                             n_ds = len(ds_list)
                             dyn = [inputs_embeds, pos_3d]
                             if has_ds:
-                                dyn.append(active[2])
+                                dyn.append(direct_vis_idx if has_ds_direct else active[2])
                                 dyn.extend(ds_list)
 
                             dev = inputs_embeds.device
@@ -1031,6 +1162,90 @@ class _QWen3_VL_Interface(nn.Module):
         if lm is not None:
             lm._starvla_last_cg_hidden_states = None
             lm._starvla_last_cg_stacked_hs = None
+
+        # Direct fast path bypassing HF @check_model_inputs (74 hook register/remove calls/step),
+        # split+cat on image_embeds, and boolean masked_scatter mask allocation.
+        if (
+            self._opt_qwen_fast_forward
+            and self._opt_skip_lm_head
+            and self._opt_llm_cudagraph
+            and self._opt_right_pad
+            and self._opt_qwen_compile
+            and lm is not None
+            and torch.is_grad_enabled()
+            and kwargs.get("labels") is None
+            and kwargs.get("past_key_values") is None
+            and not kwargs.get("use_cache", False)
+            and not kwargs.get("output_attentions", False)
+            and not kwargs.get("return_logits", False)
+            and kwargs.get("return_dict", True) is not False
+            and kwargs.get("inputs_embeds") is None
+            and kwargs.get("pixel_values_videos") is None
+            and kwargs.get("input_ids") is not None
+            and kwargs.get("pixel_values") is not None
+            and kwargs.get("image_grid_thw") is not None
+            and kwargs.get("position_ids") is not None
+            and kwargs.get("attention_mask") is not None
+        ):
+            qwen_model = self.model.model
+            input_ids = kwargs["input_ids"]
+            attention_mask = kwargs["attention_mask"]
+            meta = getattr(qwen_model, "_starvla_last_vis_meta", None)
+            rp_meta = getattr(lm, "_starvla_right_pad_mask", None)
+            if (
+                meta is not None
+                and meta[0] == input_ids.data_ptr()
+                and meta[1] == tuple(input_ids.shape)
+                and rp_meta is not None
+                and rp_meta[0] == attention_mask.data_ptr()
+                and rp_meta[1] == tuple(attention_mask.shape)
+            ):
+                pixel_values = kwargs["pixel_values"]
+                image_grid_thw = kwargs["image_grid_thw"]
+                position_ids = kwargs["position_ids"]
+                output_hidden_states = bool(kwargs.get("output_hidden_states", False))
+                flat_vis_idx = meta[3]
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    inputs_embeds = lm.embed_tokens(input_ids)
+                    pv = pixel_values.type(qwen_model.visual.dtype)
+                    image_embeds, deepstack_image_embeds = qwen_model.visual(pv, grid_thw=image_grid_thw)
+                    image_embeds = image_embeds.to(inputs_embeds.device, inputs_embeds.dtype)
+                    dim = inputs_embeds.shape[-1]
+                    inputs_embeds = (
+                        inputs_embeds.reshape(-1, dim)
+                        .index_copy(0, flat_vis_idx, image_embeds)
+                        .view_as(inputs_embeds)
+                    )
+                    lm._starvla_direct_vis_idx = flat_vis_idx
+                    try:
+                        lm_out = lm(
+                            input_ids=None,
+                            position_ids=position_ids,
+                            attention_mask=attention_mask,
+                            past_key_values=None,
+                            inputs_embeds=inputs_embeds,
+                            use_cache=False,
+                            output_attentions=False,
+                            output_hidden_states=output_hidden_states,
+                            return_dict=True,
+                            visual_pos_masks=None,
+                            deepstack_visual_embeds=deepstack_image_embeds,
+                        )
+                    finally:
+                        lm._starvla_direct_vis_idx = None
+
+                cg_hs = getattr(lm, "_starvla_last_cg_hidden_states", None)
+                lm._starvla_last_cg_hidden_states = None
+                cg_stacked = getattr(lm, "_starvla_last_cg_stacked_hs", None)
+                lm._starvla_last_cg_stacked_hs = None
+                outputs = CausalLMOutputWithPast(
+                    logits=None,
+                    past_key_values=lm_out.past_key_values,
+                    hidden_states=cg_hs if cg_hs is not None else lm_out.hidden_states,
+                )
+                if cg_stacked is not None:
+                    outputs._starvla_stacked_hs = cg_stacked
+                return outputs
 
         with torch.autocast("cuda", dtype=torch.bfloat16):
             outputs = self.model(

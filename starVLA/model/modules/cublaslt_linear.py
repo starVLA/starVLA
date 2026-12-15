@@ -69,6 +69,41 @@ struct ShapeKeyHash {
   }
 };
 
+struct PairKey {
+  int device;
+  int kind;      // 0: bwd(dx||dw), 1: fwd_pair(y1||y2), 2: bwd_pair((dx1+dx2)||(dw1,dw2))
+  int dtype_id;
+  int extra;     // need_bias for bwd; 0 otherwise
+  int64_t M;
+  int64_t K;
+  int64_t N1;
+  int64_t N2;
+
+  bool operator==(const PairKey& o) const {
+    return device == o.device && kind == o.kind && dtype_id == o.dtype_id &&
+           extra == o.extra && M == o.M && K == o.K && N1 == o.N1 && N2 == o.N2;
+  }
+};
+
+struct PairKeyHash {
+  size_t operator()(const PairKey& k) const {
+    size_t h = std::hash<int>()(k.device);
+    h ^= std::hash<int>()(k.kind) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<int>()(k.dtype_id) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<int>()(k.extra) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<int64_t>()(k.M) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<int64_t>()(k.K) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<int64_t>()(k.N1) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<int64_t>()(k.N2) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    return h;
+  }
+};
+
+struct PairPlan {
+  bool use_par = false;
+  bool use_beta1_acc = false;
+};
+
 struct CachedPlan {
   bool use_aten = true;
   cublasLtMatmulAlgo_t algo{};
@@ -82,11 +117,19 @@ struct CachedPlan {
 struct DevCtx {
   cublasLtHandle_t handle = nullptr;
   torch::Tensor workspace;
+  // Auxiliary stream + dedicated handle/workspace for zero-contention 2-stream CUDA Graph concurrency
+  bool aux_ready = false;
+  cublasLtHandle_t handle_aux = nullptr;
+  torch::Tensor workspace_aux;
+  c10::optional<c10::cuda::CUDAStream> aux_stream;
+  cudaEvent_t ev_fork = nullptr;
+  cudaEvent_t ev_join = nullptr;
 };
 
 static std::mutex g_mutex;
 static std::unordered_map<int, DevCtx> g_dev_ctx;
 static std::unordered_map<ShapeKey, CachedPlan, ShapeKeyHash> g_plan_cache;
+static std::unordered_map<PairKey, PairPlan, PairKeyHash> g_pair_cache;
 
 static DevCtx& get_dev_ctx(int dev) {
   auto it = g_dev_ctx.find(dev);
@@ -99,6 +142,34 @@ static DevCtx& get_dev_ctx(int dev) {
   ctx.workspace = torch::empty({32 * 1024 * 1024}, torch::TensorOptions().dtype(torch::kUInt8).device(torch::kCUDA, dev));
   auto res = g_dev_ctx.emplace(dev, std::move(ctx));
   return res.first->second;
+}
+
+static bool ensure_aux_ctx(DevCtx& ctx, int dev, cudaStream_t cur_stream) {
+  if (ctx.aux_ready) {
+    return true;
+  }
+  // Never allocate/init aux stream or cuBLAS handle during active CUDA graph capture
+  cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
+  if (cudaStreamIsCapturing(cur_stream, &st) == cudaSuccess && st != cudaStreamCaptureStatusNone) {
+    return false;
+  }
+  c10::cuda::CUDAGuard guard(dev);
+  if (cublasLtCreate(&ctx.handle_aux) != CUBLAS_STATUS_SUCCESS) {
+    return false;
+  }
+  ctx.workspace_aux = torch::empty({32 * 1024 * 1024}, torch::TensorOptions().dtype(torch::kUInt8).device(torch::kCUDA, dev));
+  ctx.aux_stream = c10::cuda::getStreamFromPool(false, dev);
+  cudaEventCreateWithFlags(&ctx.ev_fork, cudaEventDisableTiming);
+  cudaEventCreateWithFlags(&ctx.ev_join, cudaEventDisableTiming);
+  // Warm up ATen cuBLAS handle on aux_stream once outside capture
+  {
+    c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+    auto t = torch::empty({16, 16}, torch::TensorOptions().dtype(torch::kBFloat16).device(torch::kCUDA, dev));
+    auto _ = at::mm(t, t);
+  }
+  cudaStreamSynchronize(ctx.aux_stream->stream());
+  ctx.aux_ready = true;
+  return true;
 }
 
 static inline bool is_16b_aligned(const void* p) {
@@ -549,6 +620,688 @@ torch::Tensor cublaslt_dw_cuda(
   return dw;
 }
 
+static inline void exec_fwd_nobias(
+    const CachedPlan* plan,
+    cublasLtHandle_t handle,
+    const torch::Tensor& ws,
+    const torch::Tensor& x,
+    const torch::Tensor& w,
+    torch::Tensor& out,
+    cudaStream_t stream) {
+  if (plan && !plan->use_aten) {
+    float alpha = 1.0f, beta = 0.0f;
+    auto rc = cublasLtMatmul(
+        handle, plan->desc, &alpha,
+        w.data_ptr(), plan->layA,
+        x.data_ptr(), plan->layB,
+        &beta,
+        out.data_ptr(), plan->layC,
+        out.data_ptr(), plan->layC,
+        &plan->algo, ws.data_ptr(), ws.numel(), stream);
+    if (rc == CUBLAS_STATUS_SUCCESS) return;
+  }
+  at::mm_out(out, x, w.t());
+}
+
+static inline bool exec_dx(
+    const CachedPlan* plan,
+    cublasLtHandle_t handle,
+    const torch::Tensor& ws,
+    const torch::Tensor& dy,
+    const torch::Tensor& w,
+    torch::Tensor& dx,
+    float beta_val,
+    cudaStream_t stream) {
+  if (plan && !plan->use_aten) {
+    float alpha = 1.0f, beta = beta_val;
+    auto rc = cublasLtMatmul(
+        handle, plan->desc, &alpha,
+        w.data_ptr(), plan->layA,
+        dy.data_ptr(), plan->layB,
+        &beta,
+        dx.data_ptr(), plan->layC,
+        dx.data_ptr(), plan->layC,
+        &plan->algo, ws.data_ptr(), ws.numel(), stream);
+    if (rc == CUBLAS_STATUS_SUCCESS) return true;
+  }
+  if (beta_val == 0.0f) {
+    at::mm_out(dx, dy, w);
+  } else {
+    dx.addmm_(dy, w, 1.0f, 1.0f);
+  }
+  return false;
+}
+
+static inline void exec_dw(
+    const CachedPlan* plan,
+    cublasLtHandle_t handle,
+    const torch::Tensor& ws,
+    const torch::Tensor& dy,
+    const torch::Tensor& x,
+    torch::Tensor& dw,
+    torch::Tensor& db,
+    bool need_bias,
+    cudaStream_t stream) {
+  if (plan && !plan->use_aten) {
+    if (need_bias) {
+      const void* db_ptr = db.data_ptr();
+      cublasLtMatmulDescSetAttribute(plan->desc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &db_ptr, sizeof(db_ptr));
+    }
+    float alpha = 1.0f, beta = 0.0f;
+    auto rc = cublasLtMatmul(
+        handle, plan->desc, &alpha,
+        x.data_ptr(), plan->layA,
+        dy.data_ptr(), plan->layB,
+        &beta,
+        dw.data_ptr(), plan->layC,
+        dw.data_ptr(), plan->layC,
+        &plan->algo, ws.data_ptr(), ws.numel(), stream);
+    if (rc == CUBLAS_STATUS_SUCCESS) return;
+  }
+  at::mm_out(dw, dy.t(), x);
+  if (need_bias) {
+    at::sum_out(db, dy, {0}, false);
+  }
+}
+
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> cublaslt_bwd_cuda(
+    const torch::Tensor& dy_in,
+    const torch::Tensor& x_in,
+    const torch::Tensor& w_in,
+    bool need_bias) {
+  auto dy = dy_in.contiguous();
+  auto x = x_in.contiguous();
+  auto w = w_in.contiguous();
+  int dt_id = dtype_to_id(dy.scalar_type());
+  const int64_t M = dy.size(0);
+  const int64_t N = dy.size(1);
+  const int64_t K = x.size(1);
+  auto dx = torch::empty({M, K}, dy.options());
+  auto dw = torch::empty({N, K}, dy.options());
+  auto db = need_bias ? torch::empty({N}, dy.options()) : torch::empty({0}, dy.options());
+  if (dt_id < 0 || x.scalar_type() != dy.scalar_type() || w.scalar_type() != dy.scalar_type() ||
+      M == 0 || K == 0 || N == 0 ||
+      !is_16b_aligned(dy.data_ptr()) || !is_16b_aligned(x.data_ptr()) || !is_16b_aligned(w.data_ptr())) {
+    at::mm_out(dx, dy, w);
+    at::mm_out(dw, dy.t(), x);
+    if (need_bias) at::sum_out(db, dy, {0}, false);
+    return std::make_tuple(dx, dw, db);
+  }
+
+  int dev = dy.device().index();
+  c10::cuda::CUDAGuard guard(dev);
+  cudaStream_t stream = c10::cuda::getCurrentCUDAStream(dev).stream();
+  ShapeKey k_dx{dev, 2, dt_id, M, K, N};
+  ShapeKey k_dw{dev, need_bias ? 4 : 3, dt_id, M, K, N};
+  const CachedPlan* p_dx = lookup_or_tune(k_dx, dy.scalar_type(), w.data_ptr(), dy.data_ptr(), nullptr, dy, w, c10::nullopt, stream);
+  const CachedPlan* p_dw = lookup_or_tune(k_dw, dy.scalar_type(), x.data_ptr(), dy.data_ptr(), nullptr, dy, x, c10::nullopt, stream);
+  DevCtx& ctx = get_dev_ctx(dev);
+
+  PairKey pkey{dev, 0, dt_id, need_bias ? 1 : 0, M, K, N, 0};
+  bool use_par = false;
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    auto it = g_pair_cache.find(pkey);
+    if (it != g_pair_cache.end()) {
+      use_par = it->second.use_par;
+      found = true;
+    }
+  }
+  if (!found && !is_stream_capturing(stream) && ensure_aux_ctx(ctx, dev, stream)) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    auto run_ser = [&]() {
+      exec_dx(p_dx, ctx.handle, ctx.workspace, dy, w, dx, 0.0f, stream);
+      exec_dw(p_dw, ctx.handle, ctx.workspace, dy, x, dw, db, need_bias, stream);
+    };
+    auto run_par = [&]() {
+      cudaEventRecord(ctx.ev_fork, stream);
+      cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+      exec_dx(p_dx, ctx.handle, ctx.workspace, dy, w, dx, 0.0f, stream);
+      {
+        c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+        exec_dw(p_dw, ctx.handle_aux, ctx.workspace_aux, dy, x, dw, db, need_bias, aux_s);
+      }
+      cudaEventRecord(ctx.ev_join, aux_s);
+      cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+    };
+    cudaEvent_t e0 = nullptr, e1 = nullptr;
+    cudaEventCreate(&e0);
+    cudaEventCreate(&e1);
+    for (int i = 0; i < 6; ++i) run_ser();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_ser();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float ser_ms = 0.0f;
+    cudaEventElapsedTime(&ser_ms, e0, e1);
+
+    for (int i = 0; i < 6; ++i) run_par();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_par();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float par_ms = 0.0f;
+    cudaEventElapsedTime(&par_ms, e0, e1);
+
+    cudaEventDestroy(e0);
+    cudaEventDestroy(e1);
+    use_par = (par_ms < ser_ms * 0.995f);
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_pair_cache.emplace(pkey, PairPlan{use_par, false});
+  }
+
+  if (use_par && ctx.aux_ready) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    cudaEventRecord(ctx.ev_fork, stream);
+    cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+    exec_dx(p_dx, ctx.handle, ctx.workspace, dy, w, dx, 0.0f, stream);
+    {
+      c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+      exec_dw(p_dw, ctx.handle_aux, ctx.workspace_aux, dy, x, dw, db, need_bias, aux_s);
+    }
+    cudaEventRecord(ctx.ev_join, aux_s);
+    cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+  } else {
+    exec_dx(p_dx, ctx.handle, ctx.workspace, dy, w, dx, 0.0f, stream);
+    exec_dw(p_dw, ctx.handle, ctx.workspace, dy, x, dw, db, need_bias, stream);
+  }
+  return std::make_tuple(dx, dw, db);
+}
+
+std::tuple<torch::Tensor, torch::Tensor> cublaslt_fwd_pair_cuda(
+    const torch::Tensor& x_in,
+    const torch::Tensor& w1_in,
+    const torch::Tensor& w2_in) {
+  auto x = x_in.contiguous();
+  auto w1 = w1_in.contiguous();
+  auto w2 = w2_in.contiguous();
+  int dt_id = dtype_to_id(x.scalar_type());
+  const int64_t M = x.size(0);
+  const int64_t K = x.size(1);
+  const int64_t N1 = w1.size(0);
+  const int64_t N2 = w2.size(0);
+  auto y1 = torch::empty({M, N1}, x.options());
+  auto y2 = torch::empty({M, N2}, x.options());
+  if (dt_id < 0 || w1.scalar_type() != x.scalar_type() || w2.scalar_type() != x.scalar_type() ||
+      M == 0 || K == 0 || N1 == 0 || N2 == 0 ||
+      !is_16b_aligned(x.data_ptr()) || !is_16b_aligned(w1.data_ptr()) || !is_16b_aligned(w2.data_ptr())) {
+    at::mm_out(y1, x, w1.t());
+    at::mm_out(y2, x, w2.t());
+    return std::make_tuple(y1, y2);
+  }
+
+  int dev = x.device().index();
+  c10::cuda::CUDAGuard guard(dev);
+  cudaStream_t stream = c10::cuda::getCurrentCUDAStream(dev).stream();
+  ShapeKey k1{dev, 0, dt_id, M, K, N1};
+  ShapeKey k2{dev, 0, dt_id, M, K, N2};
+  const CachedPlan* p1 = lookup_or_tune(k1, x.scalar_type(), w1.data_ptr(), x.data_ptr(), nullptr, x, w1, c10::nullopt, stream);
+  const CachedPlan* p2 = lookup_or_tune(k2, x.scalar_type(), w2.data_ptr(), x.data_ptr(), nullptr, x, w2, c10::nullopt, stream);
+  DevCtx& ctx = get_dev_ctx(dev);
+
+  PairKey pkey{dev, 1, dt_id, 0, M, K, N1, N2};
+  bool use_par = false;
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    auto it = g_pair_cache.find(pkey);
+    if (it != g_pair_cache.end()) {
+      use_par = it->second.use_par;
+      found = true;
+    }
+  }
+  if (!found && !is_stream_capturing(stream) && ensure_aux_ctx(ctx, dev, stream)) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    auto run_ser = [&]() {
+      exec_fwd_nobias(p1, ctx.handle, ctx.workspace, x, w1, y1, stream);
+      exec_fwd_nobias(p2, ctx.handle, ctx.workspace, x, w2, y2, stream);
+    };
+    auto run_par = [&]() {
+      cudaEventRecord(ctx.ev_fork, stream);
+      cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+      exec_fwd_nobias(p1, ctx.handle, ctx.workspace, x, w1, y1, stream);
+      {
+        c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+        exec_fwd_nobias(p2, ctx.handle_aux, ctx.workspace_aux, x, w2, y2, aux_s);
+      }
+      cudaEventRecord(ctx.ev_join, aux_s);
+      cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+    };
+    cudaEvent_t e0 = nullptr, e1 = nullptr;
+    cudaEventCreate(&e0);
+    cudaEventCreate(&e1);
+    for (int i = 0; i < 6; ++i) run_ser();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_ser();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float ser_ms = 0.0f;
+    cudaEventElapsedTime(&ser_ms, e0, e1);
+
+    for (int i = 0; i < 6; ++i) run_par();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_par();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float par_ms = 0.0f;
+    cudaEventElapsedTime(&par_ms, e0, e1);
+
+    cudaEventDestroy(e0);
+    cudaEventDestroy(e1);
+    use_par = (par_ms < ser_ms * 0.995f);
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_pair_cache.emplace(pkey, PairPlan{use_par, false});
+  }
+
+  if (use_par && ctx.aux_ready) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    cudaEventRecord(ctx.ev_fork, stream);
+    cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+    exec_fwd_nobias(p1, ctx.handle, ctx.workspace, x, w1, y1, stream);
+    {
+      c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+      exec_fwd_nobias(p2, ctx.handle_aux, ctx.workspace_aux, x, w2, y2, aux_s);
+    }
+    cudaEventRecord(ctx.ev_join, aux_s);
+    cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+  } else {
+    exec_fwd_nobias(p1, ctx.handle, ctx.workspace, x, w1, y1, stream);
+    exec_fwd_nobias(p2, ctx.handle, ctx.workspace, x, w2, y2, stream);
+  }
+  return std::make_tuple(y1, y2);
+}
+
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> cublaslt_bwd_pair_cuda(
+    const torch::Tensor& dy1_in,
+    const torch::Tensor& dy2_in,
+    const torch::Tensor& x_in,
+    const torch::Tensor& w1_in,
+    const torch::Tensor& w2_in) {
+  auto dy1 = dy1_in.contiguous();
+  auto dy2 = dy2_in.contiguous();
+  auto x = x_in.contiguous();
+  auto w1 = w1_in.contiguous();
+  auto w2 = w2_in.contiguous();
+  int dt_id = dtype_to_id(dy1.scalar_type());
+  const int64_t M = dy1.size(0);
+  const int64_t N1 = dy1.size(1);
+  const int64_t N2 = dy2.size(1);
+  const int64_t K = x.size(1);
+  auto dx = torch::empty({M, K}, dy1.options());
+  auto dw1 = torch::empty({N1, K}, dy1.options());
+  auto dw2 = torch::empty({N2, K}, dy1.options());
+  auto empty_db = torch::empty({0}, dy1.options());
+  if (dt_id < 0 || dy2.scalar_type() != dy1.scalar_type() || x.scalar_type() != dy1.scalar_type() ||
+      w1.scalar_type() != dy1.scalar_type() || w2.scalar_type() != dy1.scalar_type() ||
+      M == 0 || K == 0 || N1 == 0 || N2 == 0 ||
+      !is_16b_aligned(dy1.data_ptr()) || !is_16b_aligned(dy2.data_ptr()) ||
+      !is_16b_aligned(x.data_ptr()) || !is_16b_aligned(w1.data_ptr()) || !is_16b_aligned(w2.data_ptr())) {
+    at::mm_out(dx, dy1, w1);
+    dx.addmm_(dy2, w2, 1.0f, 1.0f);
+    at::mm_out(dw1, dy1.t(), x);
+    at::mm_out(dw2, dy2.t(), x);
+    return std::make_tuple(dx, dw1, dw2);
+  }
+
+  int dev = dy1.device().index();
+  c10::cuda::CUDAGuard guard(dev);
+  cudaStream_t stream = c10::cuda::getCurrentCUDAStream(dev).stream();
+  ShapeKey k_dx1{dev, 2, dt_id, M, K, N1};
+  ShapeKey k_dx2{dev, 2, dt_id, M, K, N2};
+  ShapeKey k_dw1{dev, 3, dt_id, M, K, N1};
+  ShapeKey k_dw2{dev, 3, dt_id, M, K, N2};
+  const CachedPlan* p_dx1 = lookup_or_tune(k_dx1, dy1.scalar_type(), w1.data_ptr(), dy1.data_ptr(), nullptr, dy1, w1, c10::nullopt, stream);
+  const CachedPlan* p_dx2 = lookup_or_tune(k_dx2, dy2.scalar_type(), w2.data_ptr(), dy2.data_ptr(), nullptr, dy2, w2, c10::nullopt, stream);
+  const CachedPlan* p_dw1 = lookup_or_tune(k_dw1, dy1.scalar_type(), x.data_ptr(), dy1.data_ptr(), nullptr, dy1, x, c10::nullopt, stream);
+  const CachedPlan* p_dw2 = lookup_or_tune(k_dw2, dy2.scalar_type(), x.data_ptr(), dy2.data_ptr(), nullptr, dy2, x, c10::nullopt, stream);
+  DevCtx& ctx = get_dev_ctx(dev);
+
+  PairKey pkey{dev, 2, dt_id, 0, M, K, N1, N2};
+  PairPlan pp{false, true};
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    auto it = g_pair_cache.find(pkey);
+    if (it != g_pair_cache.end()) {
+      pp = it->second;
+      found = true;
+    }
+  }
+  if (!found && !is_stream_capturing(stream) && ensure_aux_ctx(ctx, dev, stream)) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    // Test whether beta=1.0 accumulation succeeds on p_dx2 without fallback
+    bool beta1_ok = exec_dx(p_dx2, ctx.handle, ctx.workspace, dy2, w2, dx, 1.0f, stream);
+    auto run_ser = [&]() {
+      exec_dx(p_dx1, ctx.handle, ctx.workspace, dy1, w1, dx, 0.0f, stream);
+      exec_dx(p_dx2, ctx.handle, ctx.workspace, dy2, w2, dx, 1.0f, stream);
+      exec_dw(p_dw1, ctx.handle, ctx.workspace, dy1, x, dw1, empty_db, false, stream);
+      exec_dw(p_dw2, ctx.handle, ctx.workspace, dy2, x, dw2, empty_db, false, stream);
+    };
+    auto run_par = [&]() {
+      cudaEventRecord(ctx.ev_fork, stream);
+      cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+      exec_dx(p_dx1, ctx.handle, ctx.workspace, dy1, w1, dx, 0.0f, stream);
+      exec_dx(p_dx2, ctx.handle, ctx.workspace, dy2, w2, dx, 1.0f, stream);
+      {
+        c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+        exec_dw(p_dw1, ctx.handle_aux, ctx.workspace_aux, dy1, x, dw1, empty_db, false, aux_s);
+        exec_dw(p_dw2, ctx.handle_aux, ctx.workspace_aux, dy2, x, dw2, empty_db, false, aux_s);
+      }
+      cudaEventRecord(ctx.ev_join, aux_s);
+      cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+    };
+    cudaEvent_t e0 = nullptr, e1 = nullptr;
+    cudaEventCreate(&e0);
+    cudaEventCreate(&e1);
+    for (int i = 0; i < 6; ++i) run_ser();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_ser();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float ser_ms = 0.0f;
+    cudaEventElapsedTime(&ser_ms, e0, e1);
+
+    for (int i = 0; i < 6; ++i) run_par();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_par();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float par_ms = 0.0f;
+    cudaEventElapsedTime(&par_ms, e0, e1);
+
+    cudaEventDestroy(e0);
+    cudaEventDestroy(e1);
+    pp.use_par = (par_ms < ser_ms * 0.995f);
+    pp.use_beta1_acc = beta1_ok;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_pair_cache.emplace(pkey, pp);
+  }
+
+  if (pp.use_par && ctx.aux_ready) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    cudaEventRecord(ctx.ev_fork, stream);
+    cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+    exec_dx(p_dx1, ctx.handle, ctx.workspace, dy1, w1, dx, 0.0f, stream);
+    exec_dx(p_dx2, ctx.handle, ctx.workspace, dy2, w2, dx, 1.0f, stream);
+    {
+      c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+      exec_dw(p_dw1, ctx.handle_aux, ctx.workspace_aux, dy1, x, dw1, empty_db, false, aux_s);
+      exec_dw(p_dw2, ctx.handle_aux, ctx.workspace_aux, dy2, x, dw2, empty_db, false, aux_s);
+    }
+    cudaEventRecord(ctx.ev_join, aux_s);
+    cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+  } else {
+    exec_dx(p_dx1, ctx.handle, ctx.workspace, dy1, w1, dx, 0.0f, stream);
+    exec_dx(p_dx2, ctx.handle, ctx.workspace, dy2, w2, dx, 1.0f, stream);
+    exec_dw(p_dw1, ctx.handle, ctx.workspace, dy1, x, dw1, empty_db, false, stream);
+    exec_dw(p_dw2, ctx.handle, ctx.workspace, dy2, x, dw2, empty_db, false, stream);
+  }
+  return std::make_tuple(dx, dw1, dw2);
+}
+
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor> cublaslt_fwd_triple_cuda(
+    const torch::Tensor& x_in,
+    const torch::Tensor& w1_in,
+    const torch::Tensor& w2_in,
+    const torch::Tensor& w3_in) {
+  auto x = x_in.contiguous();
+  auto w1 = w1_in.contiguous();
+  auto w2 = w2_in.contiguous();
+  auto w3 = w3_in.contiguous();
+  int dt_id = dtype_to_id(x.scalar_type());
+  const int64_t M = x.size(0);
+  const int64_t K = x.size(1);
+  const int64_t N1 = w1.size(0);
+  const int64_t N2 = w2.size(0);
+  const int64_t N3 = w3.size(0);
+  auto y1 = torch::empty({M, N1}, x.options());
+  auto y2 = torch::empty({M, N2}, x.options());
+  auto y3 = torch::empty({M, N3}, x.options());
+  if (dt_id < 0 || w1.scalar_type() != x.scalar_type() || w2.scalar_type() != x.scalar_type() ||
+      w3.scalar_type() != x.scalar_type() || M == 0 || K == 0 || N1 == 0 || N2 == 0 || N3 == 0 ||
+      !is_16b_aligned(x.data_ptr()) || !is_16b_aligned(w1.data_ptr()) ||
+      !is_16b_aligned(w2.data_ptr()) || !is_16b_aligned(w3.data_ptr())) {
+    at::mm_out(y1, x, w1.t());
+    at::mm_out(y2, x, w2.t());
+    at::mm_out(y3, x, w3.t());
+    return std::make_tuple(y1, y2, y3);
+  }
+
+  int dev = x.device().index();
+  c10::cuda::CUDAGuard guard(dev);
+  cudaStream_t stream = c10::cuda::getCurrentCUDAStream(dev).stream();
+  ShapeKey k1{dev, 0, dt_id, M, K, N1};
+  ShapeKey k2{dev, 0, dt_id, M, K, N2};
+  ShapeKey k3{dev, 0, dt_id, M, K, N3};
+  const CachedPlan* p1 = lookup_or_tune(k1, x.scalar_type(), w1.data_ptr(), x.data_ptr(), nullptr, x, w1, c10::nullopt, stream);
+  const CachedPlan* p2 = lookup_or_tune(k2, x.scalar_type(), w2.data_ptr(), x.data_ptr(), nullptr, x, w2, c10::nullopt, stream);
+  const CachedPlan* p3 = lookup_or_tune(k3, x.scalar_type(), w3.data_ptr(), x.data_ptr(), nullptr, x, w3, c10::nullopt, stream);
+  DevCtx& ctx = get_dev_ctx(dev);
+
+  PairKey pkey{dev, 3, dt_id, static_cast<int>(N3), M, K, N1, N2};
+  bool use_par = false;
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    auto it = g_pair_cache.find(pkey);
+    if (it != g_pair_cache.end()) {
+      use_par = it->second.use_par;
+      found = true;
+    }
+  }
+  if (!found && !is_stream_capturing(stream) && ensure_aux_ctx(ctx, dev, stream)) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    auto run_ser = [&]() {
+      exec_fwd_nobias(p1, ctx.handle, ctx.workspace, x, w1, y1, stream);
+      exec_fwd_nobias(p2, ctx.handle, ctx.workspace, x, w2, y2, stream);
+      exec_fwd_nobias(p3, ctx.handle, ctx.workspace, x, w3, y3, stream);
+    };
+    auto run_par = [&]() {
+      cudaEventRecord(ctx.ev_fork, stream);
+      cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+      exec_fwd_nobias(p1, ctx.handle, ctx.workspace, x, w1, y1, stream);
+      {
+        c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+        exec_fwd_nobias(p2, ctx.handle_aux, ctx.workspace_aux, x, w2, y2, aux_s);
+        exec_fwd_nobias(p3, ctx.handle_aux, ctx.workspace_aux, x, w3, y3, aux_s);
+      }
+      cudaEventRecord(ctx.ev_join, aux_s);
+      cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+    };
+    cudaEvent_t e0 = nullptr, e1 = nullptr;
+    cudaEventCreate(&e0);
+    cudaEventCreate(&e1);
+    for (int i = 0; i < 6; ++i) run_ser();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_ser();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float ser_ms = 0.0f;
+    cudaEventElapsedTime(&ser_ms, e0, e1);
+
+    for (int i = 0; i < 6; ++i) run_par();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_par();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float par_ms = 0.0f;
+    cudaEventElapsedTime(&par_ms, e0, e1);
+
+    cudaEventDestroy(e0);
+    cudaEventDestroy(e1);
+    use_par = (par_ms < ser_ms * 0.995f);
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_pair_cache.emplace(pkey, PairPlan{use_par, false});
+  }
+
+  if (use_par && ctx.aux_ready) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    cudaEventRecord(ctx.ev_fork, stream);
+    cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+    exec_fwd_nobias(p1, ctx.handle, ctx.workspace, x, w1, y1, stream);
+    {
+      c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+      exec_fwd_nobias(p2, ctx.handle_aux, ctx.workspace_aux, x, w2, y2, aux_s);
+      exec_fwd_nobias(p3, ctx.handle_aux, ctx.workspace_aux, x, w3, y3, aux_s);
+    }
+    cudaEventRecord(ctx.ev_join, aux_s);
+    cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+  } else {
+    exec_fwd_nobias(p1, ctx.handle, ctx.workspace, x, w1, y1, stream);
+    exec_fwd_nobias(p2, ctx.handle, ctx.workspace, x, w2, y2, stream);
+    exec_fwd_nobias(p3, ctx.handle, ctx.workspace, x, w3, y3, stream);
+  }
+  return std::make_tuple(y1, y2, y3);
+}
+
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor> cublaslt_bwd_triple_cuda(
+    const torch::Tensor& dy1_in,
+    const torch::Tensor& dy2_in,
+    const torch::Tensor& dy3_in,
+    const torch::Tensor& x_in,
+    const torch::Tensor& w1_in,
+    const torch::Tensor& w2_in,
+    const torch::Tensor& w3_in) {
+  auto dy1 = dy1_in.contiguous();
+  auto dy2 = dy2_in.contiguous();
+  auto dy3 = dy3_in.contiguous();
+  auto x = x_in.contiguous();
+  auto w1 = w1_in.contiguous();
+  auto w2 = w2_in.contiguous();
+  auto w3 = w3_in.contiguous();
+  int dt_id = dtype_to_id(dy1.scalar_type());
+  const int64_t M = dy1.size(0);
+  const int64_t N1 = dy1.size(1);
+  const int64_t N2 = dy2.size(1);
+  const int64_t N3 = dy3.size(1);
+  const int64_t K = x.size(1);
+  auto dx = torch::empty({M, K}, dy1.options());
+  auto dw1 = torch::empty({N1, K}, dy1.options());
+  auto dw2 = torch::empty({N2, K}, dy1.options());
+  auto dw3 = torch::empty({N3, K}, dy1.options());
+  auto empty_db = torch::empty({0}, dy1.options());
+  if (dt_id < 0 || dy2.scalar_type() != dy1.scalar_type() || dy3.scalar_type() != dy1.scalar_type() ||
+      x.scalar_type() != dy1.scalar_type() || w1.scalar_type() != dy1.scalar_type() ||
+      w2.scalar_type() != dy1.scalar_type() || w3.scalar_type() != dy1.scalar_type() ||
+      M == 0 || K == 0 || N1 == 0 || N2 == 0 || N3 == 0 ||
+      !is_16b_aligned(dy1.data_ptr()) || !is_16b_aligned(dy2.data_ptr()) || !is_16b_aligned(dy3.data_ptr()) ||
+      !is_16b_aligned(x.data_ptr()) || !is_16b_aligned(w1.data_ptr()) ||
+      !is_16b_aligned(w2.data_ptr()) || !is_16b_aligned(w3.data_ptr())) {
+    at::mm_out(dx, dy1, w1);
+    dx.addmm_(dy2, w2, 1.0f, 1.0f);
+    dx.addmm_(dy3, w3, 1.0f, 1.0f);
+    at::mm_out(dw1, dy1.t(), x);
+    at::mm_out(dw2, dy2.t(), x);
+    at::mm_out(dw3, dy3.t(), x);
+    return std::make_tuple(dx, dw1, dw2, dw3);
+  }
+
+  int dev = dy1.device().index();
+  c10::cuda::CUDAGuard guard(dev);
+  cudaStream_t stream = c10::cuda::getCurrentCUDAStream(dev).stream();
+  ShapeKey k_dx1{dev, 2, dt_id, M, K, N1};
+  ShapeKey k_dx2{dev, 2, dt_id, M, K, N2};
+  ShapeKey k_dx3{dev, 2, dt_id, M, K, N3};
+  ShapeKey k_dw1{dev, 3, dt_id, M, K, N1};
+  ShapeKey k_dw2{dev, 3, dt_id, M, K, N2};
+  ShapeKey k_dw3{dev, 3, dt_id, M, K, N3};
+  const CachedPlan* p_dx1 = lookup_or_tune(k_dx1, dy1.scalar_type(), w1.data_ptr(), dy1.data_ptr(), nullptr, dy1, w1, c10::nullopt, stream);
+  const CachedPlan* p_dx2 = lookup_or_tune(k_dx2, dy2.scalar_type(), w2.data_ptr(), dy2.data_ptr(), nullptr, dy2, w2, c10::nullopt, stream);
+  const CachedPlan* p_dx3 = lookup_or_tune(k_dx3, dy3.scalar_type(), w3.data_ptr(), dy3.data_ptr(), nullptr, dy3, w3, c10::nullopt, stream);
+  const CachedPlan* p_dw1 = lookup_or_tune(k_dw1, dy1.scalar_type(), x.data_ptr(), dy1.data_ptr(), nullptr, dy1, x, c10::nullopt, stream);
+  const CachedPlan* p_dw2 = lookup_or_tune(k_dw2, dy2.scalar_type(), x.data_ptr(), dy2.data_ptr(), nullptr, dy2, x, c10::nullopt, stream);
+  const CachedPlan* p_dw3 = lookup_or_tune(k_dw3, dy3.scalar_type(), x.data_ptr(), dy3.data_ptr(), nullptr, dy3, x, c10::nullopt, stream);
+  DevCtx& ctx = get_dev_ctx(dev);
+
+  PairKey pkey{dev, 4, dt_id, static_cast<int>(N3), M, K, N1, N2};
+  bool use_par = false;
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    auto it = g_pair_cache.find(pkey);
+    if (it != g_pair_cache.end()) {
+      use_par = it->second.use_par;
+      found = true;
+    }
+  }
+  if (!found && !is_stream_capturing(stream) && ensure_aux_ctx(ctx, dev, stream)) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    auto run_ser = [&]() {
+      exec_dx(p_dx1, ctx.handle, ctx.workspace, dy1, w1, dx, 0.0f, stream);
+      exec_dx(p_dx2, ctx.handle, ctx.workspace, dy2, w2, dx, 1.0f, stream);
+      exec_dx(p_dx3, ctx.handle, ctx.workspace, dy3, w3, dx, 1.0f, stream);
+      exec_dw(p_dw1, ctx.handle, ctx.workspace, dy1, x, dw1, empty_db, false, stream);
+      exec_dw(p_dw2, ctx.handle, ctx.workspace, dy2, x, dw2, empty_db, false, stream);
+      exec_dw(p_dw3, ctx.handle, ctx.workspace, dy3, x, dw3, empty_db, false, stream);
+    };
+    auto run_par = [&]() {
+      cudaEventRecord(ctx.ev_fork, stream);
+      cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+      exec_dx(p_dx1, ctx.handle, ctx.workspace, dy1, w1, dx, 0.0f, stream);
+      exec_dx(p_dx2, ctx.handle, ctx.workspace, dy2, w2, dx, 1.0f, stream);
+      exec_dx(p_dx3, ctx.handle, ctx.workspace, dy3, w3, dx, 1.0f, stream);
+      {
+        c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+        exec_dw(p_dw1, ctx.handle_aux, ctx.workspace_aux, dy1, x, dw1, empty_db, false, aux_s);
+        exec_dw(p_dw2, ctx.handle_aux, ctx.workspace_aux, dy2, x, dw2, empty_db, false, aux_s);
+        exec_dw(p_dw3, ctx.handle_aux, ctx.workspace_aux, dy3, x, dw3, empty_db, false, aux_s);
+      }
+      cudaEventRecord(ctx.ev_join, aux_s);
+      cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+    };
+    cudaEvent_t e0 = nullptr, e1 = nullptr;
+    cudaEventCreate(&e0);
+    cudaEventCreate(&e1);
+    for (int i = 0; i < 6; ++i) run_ser();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_ser();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float ser_ms = 0.0f;
+    cudaEventElapsedTime(&ser_ms, e0, e1);
+
+    for (int i = 0; i < 6; ++i) run_par();
+    cudaEventRecord(e0, stream);
+    for (int i = 0; i < 16; ++i) run_par();
+    cudaEventRecord(e1, stream);
+    cudaEventSynchronize(e1);
+    float par_ms = 0.0f;
+    cudaEventElapsedTime(&par_ms, e0, e1);
+
+    cudaEventDestroy(e0);
+    cudaEventDestroy(e1);
+    use_par = (par_ms < ser_ms * 0.995f);
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_pair_cache.emplace(pkey, PairPlan{use_par, false});
+  }
+
+  if (use_par && ctx.aux_ready) {
+    cudaStream_t aux_s = ctx.aux_stream->stream();
+    cudaEventRecord(ctx.ev_fork, stream);
+    cudaStreamWaitEvent(aux_s, ctx.ev_fork, 0);
+    exec_dx(p_dx1, ctx.handle, ctx.workspace, dy1, w1, dx, 0.0f, stream);
+    exec_dx(p_dx2, ctx.handle, ctx.workspace, dy2, w2, dx, 1.0f, stream);
+    exec_dx(p_dx3, ctx.handle, ctx.workspace, dy3, w3, dx, 1.0f, stream);
+    {
+      c10::cuda::CUDAStreamGuard sguard(*ctx.aux_stream);
+      exec_dw(p_dw1, ctx.handle_aux, ctx.workspace_aux, dy1, x, dw1, empty_db, false, aux_s);
+      exec_dw(p_dw2, ctx.handle_aux, ctx.workspace_aux, dy2, x, dw2, empty_db, false, aux_s);
+      exec_dw(p_dw3, ctx.handle_aux, ctx.workspace_aux, dy3, x, dw3, empty_db, false, aux_s);
+    }
+    cudaEventRecord(ctx.ev_join, aux_s);
+    cudaStreamWaitEvent(stream, ctx.ev_join, 0);
+  } else {
+    exec_dx(p_dx1, ctx.handle, ctx.workspace, dy1, w1, dx, 0.0f, stream);
+    exec_dx(p_dx2, ctx.handle, ctx.workspace, dy2, w2, dx, 1.0f, stream);
+    exec_dx(p_dx3, ctx.handle, ctx.workspace, dy3, w3, dx, 1.0f, stream);
+    exec_dw(p_dw1, ctx.handle, ctx.workspace, dy1, x, dw1, empty_db, false, stream);
+    exec_dw(p_dw2, ctx.handle, ctx.workspace, dy2, x, dw2, empty_db, false, stream);
+    exec_dw(p_dw3, ctx.handle, ctx.workspace, dy3, x, dw3, empty_db, false, stream);
+  }
+  return std::make_tuple(dx, dw1, dw2, dw3);
+}
+
 int64_t cublaslt_cache_stats() {
   std::lock_guard<std::mutex> lk(g_mutex);
   int64_t lt_used = 0;
@@ -565,6 +1318,11 @@ TORCH_LIBRARY_FRAGMENT(starvla, m) {
   m.def("cublaslt_dx(Tensor dy, Tensor w) -> Tensor");
   m.def("cublaslt_dw(Tensor dy, Tensor x) -> Tensor");
   m.def("cublaslt_dw_bgrad(Tensor dy, Tensor x, bool need_bias) -> (Tensor, Tensor)");
+  m.def("cublaslt_bwd(Tensor dy, Tensor x, Tensor w, bool need_bias) -> (Tensor, Tensor, Tensor)");
+  m.def("cublaslt_fwd_pair(Tensor x, Tensor w1, Tensor w2) -> (Tensor, Tensor)");
+  m.def("cublaslt_bwd_pair(Tensor dy1, Tensor dy2, Tensor x, Tensor w1, Tensor w2) -> (Tensor, Tensor, Tensor)");
+  m.def("cublaslt_fwd_triple(Tensor x, Tensor w1, Tensor w2, Tensor w3) -> (Tensor, Tensor, Tensor)");
+  m.def("cublaslt_bwd_triple(Tensor dy1, Tensor dy2, Tensor dy3, Tensor x, Tensor w1, Tensor w2, Tensor w3) -> (Tensor, Tensor, Tensor, Tensor)");
 }
 
 TORCH_LIBRARY_IMPL(starvla, CUDA, m) {
@@ -572,6 +1330,11 @@ TORCH_LIBRARY_IMPL(starvla, CUDA, m) {
   m.impl("cublaslt_dx", &cublaslt_dx_cuda);
   m.impl("cublaslt_dw", &cublaslt_dw_cuda);
   m.impl("cublaslt_dw_bgrad", &cublaslt_dw_bgrad_cuda);
+  m.impl("cublaslt_bwd", &cublaslt_bwd_cuda);
+  m.impl("cublaslt_fwd_pair", &cublaslt_fwd_pair_cuda);
+  m.impl("cublaslt_bwd_pair", &cublaslt_bwd_pair_cuda);
+  m.impl("cublaslt_fwd_triple", &cublaslt_fwd_triple_cuda);
+  m.impl("cublaslt_bwd_triple", &cublaslt_bwd_triple_cuda);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
@@ -580,8 +1343,12 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
 """
 
 
+_USE_PAR_STREAMS = False
+
+
 def _load_ext():
-    global _EXT_MOD, _EXT_FAILED
+    global _EXT_MOD, _EXT_FAILED, _USE_PAR_STREAMS
+    _USE_PAR_STREAMS = os.environ.get("OPT_CUBLASLT_PAR_STREAMS", "0") == "1"
     if _EXT_MOD is not None:
         return _EXT_MOD
     if _EXT_FAILED:
@@ -614,7 +1381,7 @@ def _load_ext():
                     inc_paths.append(extra)
 
             mod = load_inline(
-                name="starvla_cublaslt_linear_v4",
+                name="starvla_cublaslt_linear_v6",
                 cpp_sources=[_CPP_SRC],
                 cuda_sources=None,
                 extra_cflags=["-O3", "-std=c++17"],
@@ -655,8 +1422,42 @@ def _load_ext():
                 db = dy.new_empty((dy.shape[1],)) if need_bias else dy.new_empty((0,))
                 return dw, db
 
+            @torch.library.register_fake("starvla::cublaslt_bwd")
+            def _bwd_fake(dy, x, w, need_bias):
+                dx = dy.new_empty((dy.shape[0], w.shape[1]))
+                dw = dy.new_empty((dy.shape[1], x.shape[1]))
+                db = dy.new_empty((dy.shape[1],)) if need_bias else dy.new_empty((0,))
+                return dx, dw, db
+
+            @torch.library.register_fake("starvla::cublaslt_fwd_pair")
+            def _fwd_pair_fake(x, w1, w2):
+                return x.new_empty((x.shape[0], w1.shape[0])), x.new_empty((x.shape[0], w2.shape[0]))
+
+            @torch.library.register_fake("starvla::cublaslt_bwd_pair")
+            def _bwd_pair_fake(dy1, dy2, x, w1, w2):
+                dx = dy1.new_empty((dy1.shape[0], x.shape[1]))
+                dw1 = dy1.new_empty((dy1.shape[1], x.shape[1]))
+                dw2 = dy2.new_empty((dy2.shape[1], x.shape[1]))
+                return dx, dw1, dw2
+
+            @torch.library.register_fake("starvla::cublaslt_fwd_triple")
+            def _fwd_triple_fake(x, w1, w2, w3):
+                return (
+                    x.new_empty((x.shape[0], w1.shape[0])),
+                    x.new_empty((x.shape[0], w2.shape[0])),
+                    x.new_empty((x.shape[0], w3.shape[0])),
+                )
+
+            @torch.library.register_fake("starvla::cublaslt_bwd_triple")
+            def _bwd_triple_fake(dy1, dy2, dy3, x, w1, w2, w3):
+                dx = dy1.new_empty((dy1.shape[0], x.shape[1]))
+                dw1 = dy1.new_empty((dy1.shape[1], x.shape[1]))
+                dw2 = dy2.new_empty((dy2.shape[1], x.shape[1]))
+                dw3 = dy3.new_empty((dy3.shape[1], x.shape[1]))
+                return dx, dw1, dw2, dw3
+
             # Register autograd for starvla::cublaslt_fwd directly so Inductor keeps a single
-            # clean C++ op in forward and two C++ ops (dx + dw/dw_bgrad) in backward!
+            # clean C++ op in forward and two C++ ops (or one fused 2-stream op) in backward!
             def _setup_ctx(ctx, inputs, output):
                 x, w, bias = inputs
                 ctx.has_bias = bias is not None
@@ -666,6 +1467,10 @@ def _load_ext():
                 x, w = ctx.saved_tensors
                 need_dx, need_dw, need_db = ctx.needs_input_grad
                 need_bias = bool(ctx.has_bias and need_db)
+                if _USE_PAR_STREAMS and need_dx and need_dw:
+                    dx, dw, db_raw = torch.ops.starvla.cublaslt_bwd(grad_out, x, w, need_bias)
+                    db = db_raw if need_bias else None
+                    return dx, dw, db
                 dx = torch.ops.starvla.cublaslt_dx(grad_out, w) if need_dx else None
                 if need_bias:
                     dw, db = torch.ops.starvla.cublaslt_dw_bgrad(grad_out, x, True)
@@ -685,6 +1490,57 @@ def _load_ext():
                 setup_context=_setup_ctx,
             )
 
+            def _setup_pair_ctx(ctx, inputs, output):
+                x, w1, w2 = inputs
+                ctx.save_for_backward(x, w1, w2)
+
+            def _bwd_pair(ctx, dy1, dy2):
+                x, w1, w2 = ctx.saved_tensors
+                need_dx, need_dw1, need_dw2 = ctx.needs_input_grad
+                if need_dx and need_dw1 and need_dw2:
+                    dx, dw1, dw2 = torch.ops.starvla.cublaslt_bwd_pair(dy1, dy2, x, w1, w2)
+                    return dx, dw1, dw2
+                dx = None
+                if need_dx:
+                    dx = torch.ops.starvla.cublaslt_dx(dy1, w1) + torch.ops.starvla.cublaslt_dx(dy2, w2)
+                dw1 = torch.ops.starvla.cublaslt_dw(dy1, x) if need_dw1 else None
+                dw2 = torch.ops.starvla.cublaslt_dw(dy2, x) if need_dw2 else None
+                return dx, dw1, dw2
+
+            torch.library.register_autograd(
+                "starvla::cublaslt_fwd_pair",
+                _bwd_pair,
+                setup_context=_setup_pair_ctx,
+            )
+
+            def _setup_triple_ctx(ctx, inputs, output):
+                x, w1, w2, w3 = inputs
+                ctx.save_for_backward(x, w1, w2, w3)
+
+            def _bwd_triple(ctx, dy1, dy2, dy3):
+                x, w1, w2, w3 = ctx.saved_tensors
+                need_dx, need_dw1, need_dw2, need_dw3 = ctx.needs_input_grad
+                if need_dx and need_dw1 and need_dw2 and need_dw3:
+                    dx, dw1, dw2, dw3 = torch.ops.starvla.cublaslt_bwd_triple(dy1, dy2, dy3, x, w1, w2, w3)
+                    return dx, dw1, dw2, dw3
+                dx = None
+                if need_dx:
+                    dx = (
+                        torch.ops.starvla.cublaslt_dx(dy1, w1)
+                        + torch.ops.starvla.cublaslt_dx(dy2, w2)
+                        + torch.ops.starvla.cublaslt_dx(dy3, w3)
+                    )
+                dw1 = torch.ops.starvla.cublaslt_dw(dy1, x) if need_dw1 else None
+                dw2 = torch.ops.starvla.cublaslt_dw(dy2, x) if need_dw2 else None
+                dw3 = torch.ops.starvla.cublaslt_dw(dy3, x) if need_dw3 else None
+                return dx, dw1, dw2, dw3
+
+            torch.library.register_autograd(
+                "starvla::cublaslt_fwd_triple",
+                _bwd_triple,
+                setup_context=_setup_triple_ctx,
+            )
+
             _EXT_MOD = mod
             return _EXT_MOD
         except Exception:
@@ -694,6 +1550,43 @@ def _load_ext():
 
 def is_available() -> bool:
     return torch.cuda.is_available() and (_load_ext() is not None)
+
+
+def cublaslt_linear_pair_fast(
+    x: torch.Tensor,
+    w1: torch.Tensor,
+    w2: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Zero-graph-break 2-stream paired cublasLt linear `(x @ w1.T, x @ w2.T)` sharing input `x`."""
+    target_dt = w1.dtype
+    if x.dtype != target_dt:
+        x = x.to(target_dt)
+    if x.ndim == 2:
+        return torch.ops.starvla.cublaslt_fwd_pair(x, w1, w2)
+    orig_shape = x.shape
+    y1, y2 = torch.ops.starvla.cublaslt_fwd_pair(x.reshape(-1, orig_shape[-1]), w1, w2)
+    return y1.view(*orig_shape[:-1], w1.shape[0]), y2.view(*orig_shape[:-1], w2.shape[0])
+
+
+def cublaslt_linear_triple_fast(
+    x: torch.Tensor,
+    w1: torch.Tensor,
+    w2: torch.Tensor,
+    w3: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Zero-graph-break 2-stream triple cublasLt linear `(x @ w1.T, x @ w2.T, x @ w3.T)` sharing input `x`."""
+    target_dt = w1.dtype
+    if x.dtype != target_dt:
+        x = x.to(target_dt)
+    if x.ndim == 2:
+        return torch.ops.starvla.cublaslt_fwd_triple(x, w1, w2, w3)
+    orig_shape = x.shape
+    y1, y2, y3 = torch.ops.starvla.cublaslt_fwd_triple(x.reshape(-1, orig_shape[-1]), w1, w2, w3)
+    return (
+        y1.view(*orig_shape[:-1], w1.shape[0]),
+        y2.view(*orig_shape[:-1], w2.shape[0]),
+        y3.view(*orig_shape[:-1], w3.shape[0]),
+    )
 
 
 def cublaslt_linear_fast(

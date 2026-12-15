@@ -354,6 +354,9 @@ class Qwen_PI_v3(baseframework):
             self.qwen_vl_interface._want_stacked_hs = True
         self._lin_w_ptrs_cache = None
         self._staged_instructions = None
+        self._opt_fast_qwen_inputs = os.environ.get("OPT_FAST_QWEN_INPUTS", "0") == "1"
+        self._act_pin_bufs = None
+        self._act_pin_slot = 0
 
     def prepare_batch_cpu(self, examples: List[dict]) -> None:
         """Pure-CPU background prefetch staging for images, discretized state, and tokenization."""
@@ -491,9 +494,26 @@ class Qwen_PI_v3(baseframework):
         # Step 2: compute flow-matching loss over the action chunk
         with torch.autocast("cuda", dtype=torch.float32):
             # Align labels: keep only the last action_horizon timesteps.
-            actions = torch.from_numpy(np.asarray(actions)).to(
-                device=base_hidden.device, dtype=base_hidden.dtype, non_blocking=True
-            )  # [B, T_full, action_dim]
+            if self._opt_fast_qwen_inputs and base_hidden.device.type == "cuda":
+                arr = np.asarray(actions)
+                t_cpu = torch.from_numpy(arr)
+                if (
+                    self._act_pin_bufs is None
+                    or self._act_pin_bufs[0].shape != t_cpu.shape
+                    or self._act_pin_bufs[0].dtype != t_cpu.dtype
+                ):
+                    self._act_pin_bufs = (
+                        torch.empty(t_cpu.shape, dtype=t_cpu.dtype, pin_memory=True),
+                        torch.empty(t_cpu.shape, dtype=t_cpu.dtype, pin_memory=True),
+                    )
+                pin = self._act_pin_bufs[self._act_pin_slot]
+                self._act_pin_slot ^= 1
+                pin.copy_(t_cpu)
+                actions = pin.to(device=base_hidden.device, non_blocking=True).to(dtype=base_hidden.dtype)
+            else:
+                actions = torch.from_numpy(np.asarray(actions)).to(
+                    device=base_hidden.device, dtype=base_hidden.dtype, non_blocking=True
+                )  # [B, T_full, action_dim]
             actions_target = actions[:, -self.action_horizon :, :]  # (B, action_horizon, action_dim)
 
             repeated_diffusion_steps = (
