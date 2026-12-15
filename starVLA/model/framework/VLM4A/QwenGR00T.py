@@ -8,6 +8,7 @@ A lightweight implementation that Qwen-VL + Flow-matching head to directly predi
 Flow-matching header is copyright from GR00T N1.5,
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -191,8 +192,8 @@ class Qwen_GR00T(baseframework):
 
         # Step 4: Action Expert Forward and Loss
         with torch.autocast("cuda", dtype=torch.float32):
-            actions = torch.tensor(
-                np.array(actions), device=last_hidden.device, dtype=last_hidden.dtype
+            actions = torch.from_numpy(np.asarray(actions)).to(
+                device=last_hidden.device, dtype=last_hidden.dtype, non_blocking=True
             )  # [B, T_full, action_dim]
             actions_target = actions[:, -self.action_horizon :, :]  # (B, action_horizon, action_dim)
 
@@ -202,11 +203,16 @@ class Qwen_GR00T(baseframework):
                 else 4
             )
             actions_target_repeated = actions_target.repeat(repeated_diffusion_steps, 1, 1)
-            last_hidden_repeated = last_hidden.repeat(repeated_diffusion_steps, 1, 1)
-            if backbone_attention_mask is not None:
-                backbone_attention_mask = backbone_attention_mask.repeat(repeated_diffusion_steps, 1).to(
-                    dtype=torch.bool
-                )
+            if os.environ.get("OPT_DIT_DEDUP_KV", "0") == "1":
+                last_hidden_repeated = last_hidden
+                if backbone_attention_mask is not None:
+                    backbone_attention_mask = backbone_attention_mask.to(dtype=torch.bool)
+            else:
+                last_hidden_repeated = last_hidden.repeat(repeated_diffusion_steps, 1, 1)
+                if backbone_attention_mask is not None:
+                    backbone_attention_mask = backbone_attention_mask.repeat(repeated_diffusion_steps, 1).to(
+                        dtype=torch.bool
+                    )
 
             state_repeated = None
             if state is not None:
