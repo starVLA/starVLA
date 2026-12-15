@@ -121,10 +121,10 @@ if _HAS_TRITON:
         m3 = _curand_uniform(r3) < keep_prob
 
         base_el = v_idx * 4
-        x0 = tl.load(x_ptr + base_el + 0, mask=valid, other=0.0)
-        x1 = tl.load(x_ptr + base_el + 1, mask=valid, other=0.0)
-        x2 = tl.load(x_ptr + base_el + 2, mask=valid, other=0.0)
-        x3 = tl.load(x_ptr + base_el + 3, mask=valid, other=0.0)
+        x0 = tl.load(x_ptr + base_el + 0, mask=valid, other=0.0).to(tl.float32)
+        x1 = tl.load(x_ptr + base_el + 1, mask=valid, other=0.0).to(tl.float32)
+        x2 = tl.load(x_ptr + base_el + 2, mask=valid, other=0.0).to(tl.float32)
+        x3 = tl.load(x_ptr + base_el + 3, mask=valid, other=0.0).to(tl.float32)
 
         y0 = tl.where(m0, x0 * scale, 0.0)
         y1 = tl.where(m1, x1 * scale, 0.0)
@@ -150,15 +150,16 @@ if _HAS_TRITON:
             m3 = m3 & n3
 
         if ADD_RES:
-            y0 = y0 + tl.load(res_ptr + base_el + 0, mask=valid, other=0.0)
-            y1 = y1 + tl.load(res_ptr + base_el + 1, mask=valid, other=0.0)
-            y2 = y2 + tl.load(res_ptr + base_el + 2, mask=valid, other=0.0)
-            y3 = y3 + tl.load(res_ptr + base_el + 3, mask=valid, other=0.0)
+            y0 = y0 + tl.load(res_ptr + base_el + 0, mask=valid, other=0.0).to(tl.float32)
+            y1 = y1 + tl.load(res_ptr + base_el + 1, mask=valid, other=0.0).to(tl.float32)
+            y2 = y2 + tl.load(res_ptr + base_el + 2, mask=valid, other=0.0).to(tl.float32)
+            y3 = y3 + tl.load(res_ptr + base_el + 3, mask=valid, other=0.0).to(tl.float32)
 
-        tl.store(out_ptr + base_el + 0, y0, mask=valid)
-        tl.store(out_ptr + base_el + 1, y1, mask=valid)
-        tl.store(out_ptr + base_el + 2, y2, mask=valid)
-        tl.store(out_ptr + base_el + 3, y3, mask=valid)
+        out_dt = out_ptr.dtype.element_ty
+        tl.store(out_ptr + base_el + 0, y0.to(out_dt), mask=valid)
+        tl.store(out_ptr + base_el + 1, y1.to(out_dt), mask=valid)
+        tl.store(out_ptr + base_el + 2, y2.to(out_dt), mask=valid)
+        tl.store(out_ptr + base_el + 3, y3.to(out_dt), mask=valid)
 
         packed = (
             m0.to(tl.uint8)
@@ -218,10 +219,10 @@ if _HAS_TRITON:
         m3 = _curand_uniform(r3) < keep_prob
 
         base_el = v_idx * 4
-        x0 = tl.load(x_ptr + base_el + 0, mask=valid, other=0.0)
-        x1 = tl.load(x_ptr + base_el + 1, mask=valid, other=0.0)
-        x2 = tl.load(x_ptr + base_el + 2, mask=valid, other=0.0)
-        x3 = tl.load(x_ptr + base_el + 3, mask=valid, other=0.0)
+        x0 = tl.load(x_ptr + base_el + 0, mask=valid, other=0.0).to(tl.float32)
+        x1 = tl.load(x_ptr + base_el + 1, mask=valid, other=0.0).to(tl.float32)
+        x2 = tl.load(x_ptr + base_el + 2, mask=valid, other=0.0).to(tl.float32)
+        x3 = tl.load(x_ptr + base_el + 3, mask=valid, other=0.0).to(tl.float32)
 
         y0 = tl.where(m0, x0 * scale, 0.0)
         y1 = tl.where(m1, x1 * scale, 0.0)
@@ -247,15 +248,16 @@ if _HAS_TRITON:
             m3 = m3 & n3
 
         if ADD_RES:
-            y0 = y0 + tl.load(res_ptr + base_el + 0, mask=valid, other=0.0)
-            y1 = y1 + tl.load(res_ptr + base_el + 1, mask=valid, other=0.0)
-            y2 = y2 + tl.load(res_ptr + base_el + 2, mask=valid, other=0.0)
-            y3 = y3 + tl.load(res_ptr + base_el + 3, mask=valid, other=0.0)
+            y0 = y0 + tl.load(res_ptr + base_el + 0, mask=valid, other=0.0).to(tl.float32)
+            y1 = y1 + tl.load(res_ptr + base_el + 1, mask=valid, other=0.0).to(tl.float32)
+            y2 = y2 + tl.load(res_ptr + base_el + 2, mask=valid, other=0.0).to(tl.float32)
+            y3 = y3 + tl.load(res_ptr + base_el + 3, mask=valid, other=0.0).to(tl.float32)
 
-        tl.store(out_ptr + base_el + 0, y0, mask=valid)
-        tl.store(out_ptr + base_el + 1, y1, mask=valid)
-        tl.store(out_ptr + base_el + 2, y2, mask=valid)
-        tl.store(out_ptr + base_el + 3, y3, mask=valid)
+        out_dt = out_ptr.dtype.element_ty
+        tl.store(out_ptr + base_el + 0, y0.to(out_dt), mask=valid)
+        tl.store(out_ptr + base_el + 1, y1.to(out_dt), mask=valid)
+        tl.store(out_ptr + base_el + 2, y2.to(out_dt), mask=valid)
+        tl.store(out_ptr + base_el + 3, y3.to(out_dt), mask=valid)
 
         packed = (
             m0.to(tl.uint8)
@@ -284,10 +286,10 @@ if _HAS_TRITON:
         m2 = (packed & 4) != 0
         m3 = (packed & 8) != 0
         base_el = v_idx * 4
-        dy0 = tl.load(dy_ptr + base_el + 0, mask=valid, other=0.0)
-        dy1 = tl.load(dy_ptr + base_el + 1, mask=valid, other=0.0)
-        dy2 = tl.load(dy_ptr + base_el + 2, mask=valid, other=0.0)
-        dy3 = tl.load(dy_ptr + base_el + 3, mask=valid, other=0.0)
+        dy0 = tl.load(dy_ptr + base_el + 0, mask=valid, other=0.0).to(tl.float32)
+        dy1 = tl.load(dy_ptr + base_el + 1, mask=valid, other=0.0).to(tl.float32)
+        dy2 = tl.load(dy_ptr + base_el + 2, mask=valid, other=0.0).to(tl.float32)
+        dy3 = tl.load(dy_ptr + base_el + 3, mask=valid, other=0.0).to(tl.float32)
         if IS_DOUBLE:
             dx0 = tl.where(m0, (dy0 * scale) * scale, 0.0)
             dx1 = tl.where(m1, (dy1 * scale) * scale, 0.0)
@@ -298,10 +300,36 @@ if _HAS_TRITON:
             dx1 = tl.where(m1, dy1 * scale, 0.0)
             dx2 = tl.where(m2, dy2 * scale, 0.0)
             dx3 = tl.where(m3, dy3 * scale, 0.0)
-        tl.store(dx_ptr + base_el + 0, dx0, mask=valid)
-        tl.store(dx_ptr + base_el + 1, dx1, mask=valid)
-        tl.store(dx_ptr + base_el + 2, dx2, mask=valid)
-        tl.store(dx_ptr + base_el + 3, dx3, mask=valid)
+        out_dt = dx_ptr.dtype.element_ty
+        tl.store(dx_ptr + base_el + 0, dx0.to(out_dt), mask=valid)
+        tl.store(dx_ptr + base_el + 1, dx1.to(out_dt), mask=valid)
+        tl.store(dx_ptr + base_el + 2, dx2.to(out_dt), mask=valid)
+        tl.store(dx_ptr + base_el + 3, dx3.to(out_dt), mask=valid)
+
+    @triton.jit
+    def _triton_pack_fp32_to_bf16_kernel(
+        src_ptrs,
+        chunk_tidx,
+        chunk_src_off,
+        chunk_dst_off,
+        chunk_len,
+        dst_bf16_ptr,
+        CHUNK_EL: tl.constexpr,
+        BLOCK_EL: tl.constexpr,
+    ):
+        cid = tl.program_id(0)
+        tidx = tl.load(chunk_tidx + cid)
+        src_off = tl.load(chunk_src_off + cid).to(tl.int64)
+        dst_off = tl.load(chunk_dst_off + cid).to(tl.int64)
+        n_el = tl.load(chunk_len + cid)
+        s_ptr = tl.load(src_ptrs + tidx).to(tl.pointer_type(tl.float32)) + src_off
+        d_ptr = dst_bf16_ptr + dst_off
+        offs = tl.arange(0, BLOCK_EL)
+        for base in range(0, CHUNK_EL, BLOCK_EL):
+            idx = base + offs
+            m = idx < n_el
+            v = tl.load(s_ptr + idx, mask=m, other=0.0)
+            tl.store(d_ptr + idx, v.to(tl.bfloat16), mask=m)
 
 
 def _get_triton_dropout_meta(dev_idx: int):
@@ -468,7 +496,7 @@ def _sliced_dropout_bwd_fast_fake(
 @torch.library.custom_op("starvla::sliced_dropout_fast", mutates_args=())
 def _sliced_dropout_fast_op(x_live: torch.Tensor, p: float, dead_tokens: int) -> tuple[torch.Tensor, torch.Tensor]:
     ok, sm_count, gen = _get_triton_dropout_meta(x_live.device.index)
-    if ok and x_live.dtype == torch.float32 and (x_live.shape[-1] % 4 == 0):
+    if ok and x_live.dtype in (torch.float32, torch.bfloat16) and (x_live.shape[-1] % 4 == 0):
         return _run_triton_sliced_dropout_fwd(x_live, None, p, dead_tokens, False, False, sm_count, gen)
     # Fallback to reference _fused_dropout path (pack mask into uint8 matching shape)
     out, mask_live = _sliced_dropout_op(x_live, p, dead_tokens)
@@ -502,7 +530,12 @@ def _sliced_dropout_add_fast_op(
     x_live: torch.Tensor, residual: torch.Tensor, p: float, dead_tokens: int, is_double: bool
 ) -> tuple[torch.Tensor, torch.Tensor]:
     ok, sm_count, gen = _get_triton_dropout_meta(x_live.device.index)
-    if ok and x_live.dtype == torch.float32 and residual.dtype == torch.float32 and (x_live.shape[-1] % 4 == 0):
+    if (
+        ok
+        and x_live.dtype in (torch.float32, torch.bfloat16)
+        and residual.dtype == x_live.dtype
+        and (x_live.shape[-1] % 4 == 0)
+    ):
         return _run_triton_sliced_dropout_fwd(x_live, residual, p, dead_tokens, is_double, True, sm_count, gen)
     out, m1 = _sliced_dropout_op(x_live, p, dead_tokens)
     if is_double:
@@ -571,6 +604,22 @@ def _dit_linear(x: torch.Tensor, w: torch.Tensor, b: Optional[torch.Tensor] = No
     return _DIT_LINEAR_FN(x, w, b)
 
 
+def _dit_linear_opt(
+    x: torch.Tensor,
+    w: torch.Tensor,
+    b: Optional[torch.Tensor] = None,
+    compute_bf16: bool = False,
+) -> torch.Tensor:
+    if compute_bf16:
+        if x.dtype != torch.bfloat16:
+            x = x.to(torch.bfloat16)
+        if w.dtype != torch.bfloat16:
+            w = w.to(torch.bfloat16)
+        if b is not None and b.dtype != torch.bfloat16:
+            b = b.to(torch.bfloat16)
+    return _DIT_LINEAR_FN(x, w, b)
+
+
 @torch.library.custom_op("starvla::sliced_dropout", mutates_args=())
 def _sliced_dropout_op(x_live: torch.Tensor, p: float, dead_tokens: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Bitwise-exact CUDA dropout on the trailing live token slice [:, dead_tokens:, :].
@@ -616,7 +665,7 @@ def _apply_dropout(x: torch.Tensor, p: float, training: bool, dead_prefix_tokens
     if not training or p <= 0.0:
         return x
     if dead_prefix_tokens > 0 and x.device.type == "cuda" and x.ndim == 3:
-        if _use_fast_sliced_dropout() and x.dtype == torch.float32 and (x.shape[-1] % 4 == 0):
+        if _use_fast_sliced_dropout() and x.dtype in (torch.float32, torch.bfloat16) and (x.shape[-1] % 4 == 0):
             return _sliced_dropout_fast_op(x, p, dead_prefix_tokens)[0]
         return _sliced_dropout_op(x, p, dead_prefix_tokens)[0]
     return F.dropout(x, p=p, training=True)
@@ -637,8 +686,8 @@ def _apply_dropout_add(
         and _use_fast_sliced_dropout()
         and x.device.type == "cuda"
         and x.ndim == 3
-        and x.dtype == torch.float32
-        and residual.dtype == torch.float32
+        and x.dtype in (torch.float32, torch.bfloat16)
+        and residual.dtype == x.dtype
         and (x.shape[-1] % 4 == 0)
     ):
         return _sliced_dropout_add_fast_op(x, residual, p, dead_prefix_tokens, has_second_dropout)[0]
@@ -681,26 +730,40 @@ def _dit_cross_block_eager(
     gelu_approx: str,
     training: bool,
     dead_prefix_tokens: int,
+    compute_bf16: bool = False,
 ) -> torch.Tensor:
     dim = hidden_states.shape[-1]
-    t_mod = _dit_linear(F.silu(temb), n1_w, n1_b)
+    t_mod = _dit_linear_opt(F.silu(temb), n1_w, n1_b, compute_bf16)
     scale, shift = t_mod.chunk(2, dim=1)
-    norm_h = F.layer_norm(hidden_states, (dim,), n1_norm_w, n1_norm_b, n1_eps) * (1 + scale[:, None]) + shift[:, None]
+    if compute_bf16:
+        norm_h = (
+            F.layer_norm(hidden_states.float(), (dim,), n1_norm_w, n1_norm_b, n1_eps)
+            * (1.0 + scale.float()[:, None])
+            + shift.float()[:, None]
+        ).to(torch.bfloat16)
+    else:
+        norm_h = F.layer_norm(hidden_states, (dim,), n1_norm_w, n1_norm_b, n1_eps) * (1 + scale[:, None]) + shift[:, None]
 
     b_q, t_q, _ = norm_h.shape
     b_kv, s_kv, _ = encoder_hidden_states.shape
     rep_r = b_q // b_kv
 
-    q = _dit_linear(norm_h, wq, bq)
+    q = _dit_linear_opt(norm_h, wq, bq, compute_bf16)
     if bk is not None and bv is not None and wk.shape == wv.shape:
-        wkv = torch.cat([wk, wv], dim=0)
-        bkv = torch.cat([bk, bv], dim=0)
-        kv = _dit_linear(encoder_hidden_states, wkv, bkv).view(b_kv, s_kv, 2, heads, head_dim)
+        if compute_bf16:
+            wkv = torch.cat([wk.to(torch.bfloat16), wv.to(torch.bfloat16)], dim=0)
+            bkv = torch.cat([bk.to(torch.bfloat16), bv.to(torch.bfloat16)], dim=0)
+            enc_in = encoder_hidden_states if encoder_hidden_states.dtype == torch.bfloat16 else encoder_hidden_states.to(torch.bfloat16)
+            kv = _dit_linear(enc_in, wkv, bkv).view(b_kv, s_kv, 2, heads, head_dim)
+        else:
+            wkv = torch.cat([wk, wv], dim=0)
+            bkv = torch.cat([bk, bv], dim=0)
+            kv = _dit_linear(encoder_hidden_states, wkv, bkv).view(b_kv, s_kv, 2, heads, head_dim)
         k = kv[:, :, 0].transpose(1, 2)
         v = kv[:, :, 1].transpose(1, 2)
     else:
-        k = _dit_linear(encoder_hidden_states, wk, bk).view(b_kv, s_kv, heads, head_dim).transpose(1, 2)
-        v = _dit_linear(encoder_hidden_states, wv, bv).view(b_kv, s_kv, heads, head_dim).transpose(1, 2)
+        k = _dit_linear_opt(encoder_hidden_states, wk, bk, compute_bf16).view(b_kv, s_kv, heads, head_dim).transpose(1, 2)
+        v = _dit_linear_opt(encoder_hidden_states, wv, bv, compute_bf16).view(b_kv, s_kv, heads, head_dim).transpose(1, 2)
     if rep_r > 1:
         q = q.view(rep_r, b_kv, t_q, heads, head_dim).permute(1, 3, 0, 2, 4).reshape(b_kv, heads, rep_r * t_q, head_dim)
     else:
@@ -713,12 +776,22 @@ def _dit_cross_block_eager(
     else:
         ao = ao.transpose(1, 2).reshape(b_q, t_q, heads * head_dim)
     ao = ao.to(q.dtype)
-    h = _apply_dropout_add(_dit_linear(ao, wo, bo), hidden_states, dropout_p, has_final_dropout, training, dead_prefix_tokens)
+    h = _apply_dropout_add(
+        _dit_linear_opt(ao, wo, bo, compute_bf16),
+        hidden_states,
+        dropout_p,
+        has_final_dropout,
+        training,
+        dead_prefix_tokens,
+    )
 
-    nh2 = F.layer_norm(h, (dim,), n3_w, n3_b, n3_eps)
-    ff = F.gelu(_dit_linear(nh2, ff0_w, ff0_b), approximate=gelu_approx)
+    if compute_bf16:
+        nh2 = F.layer_norm(h.float(), (dim,), n3_w, n3_b, n3_eps).to(torch.bfloat16)
+    else:
+        nh2 = F.layer_norm(h, (dim,), n3_w, n3_b, n3_eps)
+    ff = F.gelu(_dit_linear_opt(nh2, ff0_w, ff0_b, compute_bf16), approximate=gelu_approx)
     ff = _apply_dropout(ff, dropout_p, training, dead_prefix_tokens)
-    ff = _dit_linear(ff, ff2_w, ff2_b)
+    ff = _dit_linear_opt(ff, ff2_w, ff2_b, compute_bf16)
     if has_ff_final_dropout:
         return _apply_dropout_add(ff, h, dropout_p, False, training, dead_prefix_tokens)
     return ff + h
@@ -754,27 +827,38 @@ def _dit_self_block_eager(
     has_ff_final_dropout: bool,
     gelu_approx: str,
     training: bool,
+    compute_bf16: bool = False,
 ) -> torch.Tensor:
     dim = hidden_states.shape[-1]
-    t_mod = _dit_linear(F.silu(temb), n1_w, n1_b)
+    t_mod = _dit_linear_opt(F.silu(temb), n1_w, n1_b, compute_bf16)
     scale, shift = t_mod.chunk(2, dim=1)
-    norm_h = F.layer_norm(hidden_states, (dim,), n1_norm_w, n1_norm_b, n1_eps) * (1 + scale[:, None]) + shift[:, None]
+    if compute_bf16:
+        norm_h = (
+            F.layer_norm(hidden_states.float(), (dim,), n1_norm_w, n1_norm_b, n1_eps)
+            * (1.0 + scale.float()[:, None])
+            + shift.float()[:, None]
+        ).to(torch.bfloat16)
+    else:
+        norm_h = F.layer_norm(hidden_states, (dim,), n1_norm_w, n1_norm_b, n1_eps) * (1 + scale[:, None]) + shift[:, None]
 
     b_q, t_q, _ = norm_h.shape
-    q = _dit_linear(norm_h, wq, bq).view(b_q, t_q, heads, head_dim).transpose(1, 2)
-    k = _dit_linear(norm_h, wk, bk).view(b_q, t_q, heads, head_dim).transpose(1, 2)
-    v = _dit_linear(norm_h, wv, bv).view(b_q, t_q, heads, head_dim).transpose(1, 2)
+    q = _dit_linear_opt(norm_h, wq, bq, compute_bf16).view(b_q, t_q, heads, head_dim).transpose(1, 2)
+    k = _dit_linear_opt(norm_h, wk, bk, compute_bf16).view(b_q, t_q, heads, head_dim).transpose(1, 2)
+    v = _dit_linear_opt(norm_h, wv, bv, compute_bf16).view(b_q, t_q, heads, head_dim).transpose(1, 2)
     ao = F.scaled_dot_product_attention(q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False)
     ao = ao.transpose(1, 2).reshape(b_q, t_q, heads * head_dim).to(q.dtype)
-    ao = F.dropout(_dit_linear(ao, wo, bo), p=dropout_p, training=training)
+    ao = F.dropout(_dit_linear_opt(ao, wo, bo, compute_bf16), p=dropout_p, training=training)
     if has_final_dropout:
         ao = F.dropout(ao, p=dropout_p, training=training)
     h = ao + hidden_states
 
-    nh2 = F.layer_norm(h, (dim,), n3_w, n3_b, n3_eps)
-    ff = F.gelu(_dit_linear(nh2, ff0_w, ff0_b), approximate=gelu_approx)
+    if compute_bf16:
+        nh2 = F.layer_norm(h.float(), (dim,), n3_w, n3_b, n3_eps).to(torch.bfloat16)
+    else:
+        nh2 = F.layer_norm(h, (dim,), n3_w, n3_b, n3_eps)
+    ff = F.gelu(_dit_linear_opt(nh2, ff0_w, ff0_b, compute_bf16), approximate=gelu_approx)
     ff = F.dropout(ff, p=dropout_p, training=training)
-    ff = _dit_linear(ff, ff2_w, ff2_b)
+    ff = _dit_linear_opt(ff, ff2_w, ff2_b, compute_bf16)
     if has_ff_final_dropout:
         ff = F.dropout(ff, p=dropout_p, training=training)
     return ff + h
@@ -794,6 +878,7 @@ def _dit_cross_6blocks_eager(
     gelu_approx: str,
     training: bool,
     dead_prefix_tokens: int,
+    compute_bf16: bool,
     vl0: torch.Tensor,
     vl1: torch.Tensor,
     vl2: torch.Tensor,
@@ -808,11 +893,16 @@ def _dit_cross_6blocks_eager(
     b_kv, s_kv, _ = vl0.shape
     rep_r = b_q // b_kv
     sdpa_mask = encoder_attention_mask[:, None, None, :] if encoder_attention_mask is not None else None
+    temb_in = temb_silu.to(torch.bfloat16) if compute_bf16 else temb_silu
     t_mods_merged = None
     if _use_merged_temb():
-        n1_ws = [w_flat[i * 14] for i in range(6)]
-        n1_bs = [w_flat[i * 14 + 1] for i in range(6)]
-        t_mods_merged = _dit_linear(temb_silu, torch.cat(n1_ws, dim=0), torch.cat(n1_bs, dim=0)).view(b_q, 6, 2, dim)
+        if compute_bf16:
+            n1_ws = [w_flat[i * 14].to(torch.bfloat16) for i in range(6)]
+            n1_bs = [w_flat[i * 14 + 1].to(torch.bfloat16) for i in range(6)]
+        else:
+            n1_ws = [w_flat[i * 14] for i in range(6)]
+            n1_bs = [w_flat[i * 14 + 1] for i in range(6)]
+        t_mods_merged = _dit_linear(temb_in, torch.cat(n1_ws, dim=0), torch.cat(n1_bs, dim=0)).view(b_q, 6, 2, dim)
     h = hidden_states
     for i in range(6):
         o = i * 14
@@ -821,13 +911,171 @@ def _dit_cross_6blocks_eager(
             scale = t_mods_merged[:, i, 0, :]
             shift = t_mods_merged[:, i, 1, :]
         else:
-            t_mod = _dit_linear(temb_silu, n1_w, n1_b)
+            t_mod = _dit_linear_opt(temb_in, n1_w, n1_b, compute_bf16)
             scale, shift = t_mod.chunk(2, dim=1)
-        norm_h = F.layer_norm(h, (dim,), None, None, n1_eps) * (1 + scale[:, None]) + shift[:, None]
+        if compute_bf16:
+            norm_h = (
+                F.layer_norm(h.float(), (dim,), None, None, n1_eps)
+                * (1.0 + scale.float()[:, None])
+                + shift.float()[:, None]
+            ).to(torch.bfloat16)
+        else:
+            norm_h = F.layer_norm(h, (dim,), None, None, n1_eps) * (1 + scale[:, None]) + shift[:, None]
+
+        q = _dit_linear_opt(norm_h, wq, bq, compute_bf16)
+        if compute_bf16:
+            wkv = torch.cat([wk.to(torch.bfloat16), wv.to(torch.bfloat16)], dim=0)
+            bkv = torch.cat([bk.to(torch.bfloat16), bv.to(torch.bfloat16)], dim=0)
+            vl_i = vls[i] if vls[i].dtype == torch.bfloat16 else vls[i].to(torch.bfloat16)
+            kv = _dit_linear(vl_i, wkv, bkv).view(b_kv, s_kv, 2, heads, head_dim)
+        else:
+            wkv = torch.cat([wk, wv], dim=0)
+            bkv = torch.cat([bk, bv], dim=0)
+            kv = _dit_linear(vls[i], wkv, bkv).view(b_kv, s_kv, 2, heads, head_dim)
+        k = kv[:, :, 0].transpose(1, 2)
+        v = kv[:, :, 1].transpose(1, 2)
+        if rep_r > 1:
+            q = q.view(rep_r, b_kv, t_q, heads, head_dim).permute(1, 3, 0, 2, 4).reshape(b_kv, heads, rep_r * t_q, head_dim)
+        else:
+            q = q.view(b_q, t_q, heads, head_dim).transpose(1, 2)
+
+        ao = F.scaled_dot_product_attention(q, k, v, attn_mask=sdpa_mask, dropout_p=0.0, is_causal=False)
+        if rep_r > 1:
+            ao = ao.view(b_kv, heads, rep_r, t_q, head_dim).permute(2, 0, 3, 1, 4).reshape(b_q, t_q, heads * head_dim)
+        else:
+            ao = ao.transpose(1, 2).reshape(b_q, t_q, heads * head_dim)
+        ao = ao.to(q.dtype)
+        h = _apply_dropout_add(
+            _dit_linear_opt(ao, wo, bo, compute_bf16),
+            h,
+            dropout_p,
+            has_final_dropout,
+            training,
+            dead_prefix_tokens,
+        )
+
+        if compute_bf16:
+            nh2 = F.layer_norm(h.float(), (dim,), None, None, n3_eps).to(torch.bfloat16)
+        else:
+            nh2 = F.layer_norm(h, (dim,), None, None, n3_eps)
+        ff = F.gelu(_dit_linear_opt(nh2, ff0_w, ff0_b, compute_bf16), approximate=gelu_approx)
+        ff = _apply_dropout(ff, dropout_p, training, dead_prefix_tokens)
+        ff = _dit_linear_opt(ff, ff2_w, ff2_b, compute_bf16)
+        if has_ff_final_dropout:
+            h = _apply_dropout_add(ff, h, dropout_p, False, training, dead_prefix_tokens)
+        else:
+            h = ff + h
+    return h
+
+
+class _FusedCastPackFP32ToBF16Fn(torch.autograd.Function):
+    """Single multi-tensor FP32<->BF16 cast+pack for DiT chunk6 blocks via torch._foreach_copy_.
+
+    Replaces ~500 per-tensor FP32->BF16 weight casts + 36 cat([wk, wv]) + 6 cat(n1_ws) in forward
+    and ~500 per-tensor BF16->FP32 grad casts in backward with 1 multi-tensor _foreach_copy_ each,
+    while keeping all FP32 master parameters, FP32 gradients, and 8-byte alignment intact.
+    """
+
+    @staticmethod
+    def forward(ctx, plan, *fp32_params):
+        total_el, param_slices, out_slices, out_splits, triton_pack = plan
+        dev = fp32_params[0].device
+        bf16_buf = torch.empty((total_el,), device=dev, dtype=torch.bfloat16)
+        if triton_pack is not None:
+            src_ptrs, chunk_tidx, chunk_src_off, chunk_dst_off, chunk_len, num_chunks, CHUNK_EL, BLOCK_EL = triton_pack
+            _triton_pack_fp32_to_bf16_kernel[(num_chunks,)](
+                src_ptrs,
+                chunk_tidx,
+                chunk_src_off,
+                chunk_dst_off,
+                chunk_len,
+                bf16_buf,
+                CHUNK_EL=CHUNK_EL,
+                BLOCK_EL=BLOCK_EL,
+                num_warps=8,
+            )
+        else:
+            dst_views = [bf16_buf[off : off + n].view(shp) for off, n, shp in param_slices]
+            torch._foreach_copy_(dst_views, fp32_params)
+        ctx.plan = plan
+        return tuple(bf16_buf[off : off + n].view(shp) for off, n, shp in out_slices)
+
+    @staticmethod
+    def backward(ctx, *grad_outs):
+        total_el, param_slices, _, out_splits, _ = ctx.plan
+        dev = None
+        for g in grad_outs:
+            if g is not None:
+                dev = g.device
+                break
+        if dev is None:
+            return (None, *([None] * len(param_slices)))
+        src_bf16 = []
+        dst_fp32 = []
+        fp32_grad_buf = torch.empty((total_el,), device=dev, dtype=torch.float32)
+        p_idx = 0
+        out_grads = [None] * len(param_slices)
+        for g, n_sp in zip(grad_outs, out_splits):
+            if g is None:
+                p_idx += n_sp
+                continue
+            parts = (g,) if n_sp == 1 else g.chunk(n_sp, dim=0)
+            for part in parts:
+                off, n, shp = param_slices[p_idx]
+                dst = fp32_grad_buf[off : off + n].view(shp)
+                src_bf16.append(part)
+                dst_fp32.append(dst)
+                out_grads[p_idx] = dst
+                p_idx += 1
+        if dst_fp32:
+            torch._foreach_copy_(dst_fp32, src_bf16)
+        return (None, *out_grads)
+
+
+def _dit_cross_6blocks_prepacked_bf16_eager(
+    hidden_states: torch.Tensor,
+    temb_silu_bf16: torch.Tensor,
+    encoder_attention_mask: Optional[torch.Tensor],
+    heads: int,
+    head_dim: int,
+    n1_eps: float,
+    n3_eps: float,
+    dropout_p: float,
+    has_final_dropout: bool,
+    has_ff_final_dropout: bool,
+    gelu_approx: str,
+    training: bool,
+    dead_prefix_tokens: int,
+    vl0: torch.Tensor,
+    vl1: torch.Tensor,
+    vl2: torch.Tensor,
+    vl3: torch.Tensor,
+    vl4: torch.Tensor,
+    vl5: torch.Tensor,
+    n1_w_merged: torch.Tensor,
+    n1_b_merged: torch.Tensor,
+    *w_flat: torch.Tensor,
+) -> torch.Tensor:
+    vls = (vl0, vl1, vl2, vl3, vl4, vl5)
+    dim = hidden_states.shape[-1]
+    b_q, t_q, _ = hidden_states.shape
+    b_kv, s_kv, _ = vl0.shape
+    rep_r = b_q // b_kv
+    sdpa_mask = encoder_attention_mask[:, None, None, :] if encoder_attention_mask is not None else None
+    t_mods_merged = _dit_linear(temb_silu_bf16, n1_w_merged, n1_b_merged).view(b_q, 6, 2, dim)
+    h = hidden_states
+    for i in range(6):
+        o = i * 10
+        wq, bq, wkv, bkv, wo, bo, ff0_w, ff0_b, ff2_w, ff2_b = w_flat[o : o + 10]
+        scale = t_mods_merged[:, i, 0, :]
+        shift = t_mods_merged[:, i, 1, :]
+        norm_h = (
+            F.layer_norm(h.float(), (dim,), None, None, n1_eps)
+            * (1.0 + scale.float()[:, None])
+            + shift.float()[:, None]
+        ).to(torch.bfloat16)
 
         q = _dit_linear(norm_h, wq, bq)
-        wkv = torch.cat([wk, wv], dim=0)
-        bkv = torch.cat([bk, bv], dim=0)
         kv = _dit_linear(vls[i], wkv, bkv).view(b_kv, s_kv, 2, heads, head_dim)
         k = kv[:, :, 0].transpose(1, 2)
         v = kv[:, :, 1].transpose(1, 2)
@@ -842,9 +1090,16 @@ def _dit_cross_6blocks_eager(
         else:
             ao = ao.transpose(1, 2).reshape(b_q, t_q, heads * head_dim)
         ao = ao.to(q.dtype)
-        h = _apply_dropout_add(_dit_linear(ao, wo, bo), h, dropout_p, has_final_dropout, training, dead_prefix_tokens)
+        h = _apply_dropout_add(
+            _dit_linear(ao, wo, bo),
+            h,
+            dropout_p,
+            has_final_dropout,
+            training,
+            dead_prefix_tokens,
+        )
 
-        nh2 = F.layer_norm(h, (dim,), None, None, n3_eps)
+        nh2 = F.layer_norm(h.float(), (dim,), None, None, n3_eps).to(torch.bfloat16)
         ff = F.gelu(_dit_linear(nh2, ff0_w, ff0_b), approximate=gelu_approx)
         ff = _apply_dropout(ff, dropout_p, training, dead_prefix_tokens)
         ff = _dit_linear(ff, ff2_w, ff2_b)
@@ -858,10 +1113,12 @@ def _dit_cross_6blocks_eager(
 _COMPILED_DIT_CROSS_BLOCK = None
 _COMPILED_DIT_SELF_BLOCK = None
 _COMPILED_DIT_CROSS_6BLOCKS = None
+_COMPILED_DIT_CROSS_6BLOCKS_PREPACKED_BF16 = None
 
 
 def _get_compiled_dit_fns():
     global _COMPILED_DIT_CROSS_BLOCK, _COMPILED_DIT_SELF_BLOCK, _COMPILED_DIT_CROSS_6BLOCKS
+    global _COMPILED_DIT_CROSS_6BLOCKS_PREPACKED_BF16
     if _COMPILED_DIT_CROSS_BLOCK is None:
         _configure_dit_linear_and_temb()
         torch._dynamo.config.cache_size_limit = max(64, getattr(torch._dynamo.config, "cache_size_limit", 8))
@@ -870,12 +1127,18 @@ def _get_compiled_dit_fns():
         _COMPILED_DIT_CROSS_BLOCK = torch.compile(_dit_cross_block_eager)
         _COMPILED_DIT_SELF_BLOCK = torch.compile(_dit_self_block_eager)
         _COMPILED_DIT_CROSS_6BLOCKS = torch.compile(_dit_cross_6blocks_eager)
+        _COMPILED_DIT_CROSS_6BLOCKS_PREPACKED_BF16 = torch.compile(_dit_cross_6blocks_prepacked_bf16_eager)
     return _COMPILED_DIT_CROSS_BLOCK, _COMPILED_DIT_SELF_BLOCK
 
 
 def _get_compiled_dit_chunk6_fn():
     _get_compiled_dit_fns()
     return _COMPILED_DIT_CROSS_6BLOCKS
+
+
+def _get_compiled_dit_chunk6_prepacked_bf16_fn():
+    _get_compiled_dit_fns()
+    return _COMPILED_DIT_CROSS_6BLOCKS_PREPACKED_BF16
 
 
 class DedupCrossAttnProcessor2_0:
@@ -1237,8 +1500,11 @@ class DiT(ModelMixin, ConfigMixin):
 
         self._opt_dit_chunk_compile = os.environ.get("OPT_DIT_CHUNK_COMPILE", "0") == "1"
         self._opt_dit_cudagraph = os.environ.get("OPT_DIT_CUDAGRAPH", "0") == "1"
+        self._opt_dit_bf16 = os.environ.get("OPT_DIT_BF16", "0") == "1"
+        self._opt_dit_bf16_fused_cast = os.environ.get("OPT_DIT_BF16_FUSED_CAST", "0") == "1"
         self._dit_cg_runner = None
         self._dit_chunk6_spec = None
+        self._dit_chunk6_pack_plan = None
         if os.environ.get("OPT_DIT_DEDUP_KV", "0") == "1":
             dedup_proc = DedupCrossAttnProcessor2_0()
             for blk in self.transformer_blocks:
@@ -1289,6 +1555,7 @@ class DiT(ModelMixin, ConfigMixin):
                     encoder_attention_mask=None,
                     temb=None,
                     dead_prefix_tokens: int = 0,
+                    compute_bf16: bool = False,
                 ):
                     if (
                         hidden_states.device.type != "cuda"
@@ -1335,6 +1602,7 @@ class DiT(ModelMixin, ConfigMixin):
                             _hfffd,
                             _ga,
                             self_b.training,
+                            compute_bf16,
                         )
                     if (
                         hidden_states.shape[0] % encoder_hidden_states.shape[0] != 0
@@ -1387,6 +1655,7 @@ class DiT(ModelMixin, ConfigMixin):
                         _ga,
                         self_b.training,
                         dead_prefix_tokens,
+                        compute_bf16,
                     )
 
                 return _fwd
@@ -1446,6 +1715,102 @@ class DiT(ModelMixin, ConfigMixin):
                 specs.add(spec)
             if ok_chunk6 and len(specs) == 1:
                 self._dit_chunk6_spec = next(iter(specs))
+
+    def _get_or_build_chunk6_pack_plan(self, n_full: int):
+        """Build cached static flat-buffer packing plan for chunk6 FP32->BF16 multi-tensor cast."""
+        cached = getattr(self, "_dit_chunk6_pack_plan", None)
+        if cached is not None and cached[0] == n_full:
+            return cached[1]
+        fp32_params = []
+        param_slices = []
+        out_slices = []
+        out_splits = []
+        off = 0
+
+        def _add_group(tensors, merged_shape):
+            nonlocal off
+            g_start = off
+            g_tot = 0
+            for t in tensors:
+                if t.dtype != torch.float32 or not t.is_contiguous() or (t.numel() % 8 != 0):
+                    return False
+                n = t.numel()
+                fp32_params.append(t)
+                param_slices.append((off, n, tuple(t.shape)))
+                off += n
+                g_tot += n
+            out_slices.append((g_start, g_tot, merged_shape))
+            out_splits.append(len(tensors))
+            return True
+
+        for c in range(0, n_full, 6):
+            blks = self.transformer_blocks[c : c + 6]
+            n1_ws = [b.norm1.linear.weight for b in blks]
+            n1_bs = [b.norm1.linear.bias for b in blks]
+            if not _add_group(n1_ws, (6 * n1_ws[0].shape[0], n1_ws[0].shape[1])):
+                self._dit_chunk6_pack_plan = (n_full, None)
+                return None
+            if not _add_group(n1_bs, (6 * n1_bs[0].shape[0],)):
+                self._dit_chunk6_pack_plan = (n_full, None)
+                return None
+            for b in blks:
+                a = b.attn1
+                if not _add_group([a.to_q.weight], tuple(a.to_q.weight.shape)):
+                    self._dit_chunk6_pack_plan = (n_full, None)
+                    return None
+                if not _add_group([a.to_q.bias], tuple(a.to_q.bias.shape)):
+                    self._dit_chunk6_pack_plan = (n_full, None)
+                    return None
+                if not _add_group([a.to_k.weight, a.to_v.weight], (2 * a.to_k.weight.shape[0], a.to_k.weight.shape[1])):
+                    self._dit_chunk6_pack_plan = (n_full, None)
+                    return None
+                if not _add_group([a.to_k.bias, a.to_v.bias], (2 * a.to_k.bias.shape[0],)):
+                    self._dit_chunk6_pack_plan = (n_full, None)
+                    return None
+                for t in (
+                    a.to_out[0].weight,
+                    a.to_out[0].bias,
+                    b.ff.net[0].proj.weight,
+                    b.ff.net[0].proj.bias,
+                    b.ff.net[2].weight,
+                    b.ff.net[2].bias,
+                ):
+                    if not _add_group([t], tuple(t.shape)):
+                        self._dit_chunk6_pack_plan = (n_full, None)
+                        return None
+
+        triton_pack = None
+        if (
+            _HAS_TRITON
+            and os.environ.get("OPT_DIT_BF16_TRITON_CAST", "0") == "1"
+            and fp32_params
+            and fp32_params[0].device.type == "cuda"
+        ):
+            dev = fp32_params[0].device
+            CHUNK_EL = 8192
+            BLOCK_EL = 1024
+            tidx_l, soff_l, doff_l, len_l = [], [], [], []
+            for i, (dst_base, n, _) in enumerate(param_slices):
+                for s_off in range(0, n, CHUNK_EL):
+                    tidx_l.append(i)
+                    soff_l.append(s_off)
+                    doff_l.append(dst_base + s_off)
+                    len_l.append(min(CHUNK_EL, n - s_off))
+            triton_pack = (
+                torch.tensor([p.data_ptr() for p in fp32_params], device=dev, dtype=torch.int64),
+                torch.tensor(tidx_l, device=dev, dtype=torch.int32),
+                torch.tensor(soff_l, device=dev, dtype=torch.int32),
+                torch.tensor(doff_l, device=dev, dtype=torch.int64),
+                torch.tensor(len_l, device=dev, dtype=torch.int32),
+                len(tidx_l),
+                CHUNK_EL,
+                BLOCK_EL,
+            )
+
+        plan = (off, tuple(param_slices), tuple(out_slices), tuple(out_splits), triton_pack)
+        res = (plan, tuple(fp32_params))
+        self._dit_chunk6_pack_plan = (n_full, res)
+        return res
 
     def forward(
         self,
@@ -1594,134 +1959,234 @@ class DiT(ModelMixin, ConfigMixin):
             image_attention_mask = image_mask & encoder_attention_mask
             non_image_attention_mask = (~image_mask) & encoder_attention_mask
 
-        # Encode timesteps
+        # Encode timesteps (always in FP32 for numerical stability)
         temb = self.timestep_encoder(timestep)
 
         # Process through transformer blocks - single pass through the blocks
-        hidden_states = hidden_states.contiguous()
+        orig_h_dtype = hidden_states.dtype
+        use_bf16 = (
+            getattr(self, "_opt_dit_bf16", False)
+            and hidden_states.device.type == "cuda"
+            and orig_h_dtype == torch.float32
+        )
+        hidden_states = hidden_states.to(torch.bfloat16).contiguous() if use_bf16 else hidden_states.contiguous()
         if isinstance(encoder_hidden_states, torch.Tensor) and encoder_hidden_states.ndim == 4:
-            encoder_hidden_states = list(encoder_hidden_states.contiguous().unbind(0))
+            enc_4d = encoder_hidden_states
+            if use_bf16 and enc_4d.dtype != torch.bfloat16:
+                enc_4d = enc_4d.to(torch.bfloat16)
+            encoder_hidden_states = list(enc_4d.contiguous().unbind(0))
             is_layerwise_encoder = True
         else:
             is_layerwise_encoder = isinstance(encoder_hidden_states, (list, tuple))
-            encoder_hidden_states = (
-                [state.contiguous() for state in encoder_hidden_states]
-                if is_layerwise_encoder
-                else encoder_hidden_states.contiguous()
-            )
+            if is_layerwise_encoder:
+                encoder_hidden_states = [
+                    (state.to(torch.bfloat16) if (use_bf16 and state.dtype != torch.bfloat16) else state).contiguous()
+                    for state in encoder_hidden_states
+                ]
+            else:
+                if use_bf16 and encoder_hidden_states.dtype != torch.bfloat16:
+                    encoder_hidden_states = encoder_hidden_states.to(torch.bfloat16)
+                encoder_hidden_states = encoder_hidden_states.contiguous()
 
         all_hidden_states = [hidden_states]
 
         start_idx = 0
-        if (
-            getattr(self, "_dit_chunk6_spec", None) is not None
-            and not return_all_hidden_states
-            and hidden_states.device.type == "cuda"
-        ):
-            block_enc_mask = encoder_attention_mask if self.config.use_encoder_attention_mask else None
-            ref_enc = encoder_hidden_states[0] if is_layerwise_encoder else encoder_hidden_states
-            b_kv, s_kv, _ = ref_enc.shape
-            mask_ok = block_enc_mask is None or (
-                block_enc_mask.ndim == 2 and block_enc_mask.shape[0] == b_kv and block_enc_mask.shape[1] == s_kv
-            )
-            if mask_ok and hidden_states.shape[0] % b_kv == 0:
-                compiled_chunk6 = _get_compiled_dit_chunk6_fn()
-                temb_silu = F.silu(temb)
-                heads, head_dim, n1_eps, n3_eps, dp, hfd, hfffd, g_approx = self._dit_chunk6_spec
-                n_full = (len(self.transformer_blocks) // 6) * 6
-                for c in range(0, n_full, 6):
-                    vls = (
-                        encoder_hidden_states[c : c + 6]
-                        if is_layerwise_encoder
-                        else (encoder_hidden_states,) * 6
-                    )
-                    ws = []
-                    for blk in self.transformer_blocks[c : c + 6]:
-                        a = blk.attn1
-                        ws.extend(
-                            (
-                                blk.norm1.linear.weight,
-                                blk.norm1.linear.bias,
-                                a.to_q.weight,
-                                a.to_q.bias,
-                                a.to_k.weight,
-                                a.to_k.bias,
-                                a.to_v.weight,
-                                a.to_v.bias,
-                                a.to_out[0].weight,
-                                a.to_out[0].bias,
-                                blk.ff.net[0].proj.weight,
-                                blk.ff.net[0].proj.bias,
-                                blk.ff.net[2].weight,
-                                blk.ff.net[2].bias,
-                            )
-                        )
-                    hidden_states = compiled_chunk6(
-                        hidden_states,
-                        temb_silu,
-                        block_enc_mask,
-                        heads,
-                        head_dim,
-                        n1_eps,
-                        n3_eps,
-                        dp,
-                        hfd,
-                        hfffd,
-                        g_approx,
-                        self.training,
-                        dead_prefix_tokens,
-                        vls[0],
-                        vls[1],
-                        vls[2],
-                        vls[3],
-                        vls[4],
-                        vls[5],
-                        *ws,
-                    )
-                start_idx = n_full
-
-        # Process through transformer blocks
-        for idx in range(start_idx, len(self.transformer_blocks)):
-            block = self.transformer_blocks[idx]
-            if idx % 2 == 1 and self._interleave_self_attention:
-                hidden_states = block(
-                    hidden_states,
-                    attention_mask=None,
-                    encoder_hidden_states=None,
-                    encoder_attention_mask=None,
-                    temb=temb,
+        # Disable any outer FP32 autocast (e.g. from QwenPI_v3/QwenGR00T) while running BF16 DiT
+        # blocks so F.scaled_dot_product_attention stays in BF16 TensorCore instead of upcasting to FP32.
+        with torch.amp.autocast("cuda", enabled=False) if use_bf16 else torch.amp.autocast("cuda", enabled=torch.is_autocast_enabled("cuda"), dtype=torch.get_autocast_dtype("cuda")):
+            if (
+                getattr(self, "_dit_chunk6_spec", None) is not None
+                and not return_all_hidden_states
+                and hidden_states.device.type == "cuda"
+            ):
+                block_enc_mask = encoder_attention_mask if self.config.use_encoder_attention_mask else None
+                ref_enc = encoder_hidden_states[0] if is_layerwise_encoder else encoder_hidden_states
+                b_kv, s_kv, _ = ref_enc.shape
+                mask_ok = block_enc_mask is None or (
+                    block_enc_mask.ndim == 2 and block_enc_mask.shape[0] == b_kv and block_enc_mask.shape[1] == s_kv
                 )
-            else:
-                if is_layerwise_encoder:
-                    block_encoder_hidden_states = encoder_hidden_states[idx]
+                if mask_ok and hidden_states.shape[0] % b_kv == 0:
+                    temb_silu = F.silu(temb)
+                    heads, head_dim, n1_eps, n3_eps, dp, hfd, hfffd, g_approx = self._dit_chunk6_spec
+                    n_full = (len(self.transformer_blocks) // 6) * 6
+                    use_prepacked = (
+                        use_bf16
+                        and getattr(self, "_opt_dit_bf16_fused_cast", False)
+                        and _use_merged_temb()
+                    )
+                    if use_prepacked:
+                        pack_info = self._get_or_build_chunk6_pack_plan(n_full)
+                        if pack_info is not None:
+                            pack_plan, fp32_params = pack_info
+                            packed_bf16 = _FusedCastPackFP32ToBF16Fn.apply(pack_plan, *fp32_params)
+                            compiled_chunk6_pp = _get_compiled_dit_chunk6_prepacked_bf16_fn()
+                            temb_silu_bf16 = temb_silu.to(torch.bfloat16)
+                            n_chunks = n_full // 6
+                            for ch_idx in range(n_chunks):
+                                c = ch_idx * 6
+                                vls = (
+                                    encoder_hidden_states[c : c + 6]
+                                    if is_layerwise_encoder
+                                    else (encoder_hidden_states,) * 6
+                                )
+                                base_o = ch_idx * 62
+                                n1_w_m = packed_bf16[base_o]
+                                n1_b_m = packed_bf16[base_o + 1]
+                                w_chunk = packed_bf16[base_o + 2 : base_o + 62]
+                                hidden_states = compiled_chunk6_pp(
+                                    hidden_states,
+                                    temb_silu_bf16,
+                                    block_enc_mask,
+                                    heads,
+                                    head_dim,
+                                    n1_eps,
+                                    n3_eps,
+                                    dp,
+                                    hfd,
+                                    hfffd,
+                                    g_approx,
+                                    self.training,
+                                    dead_prefix_tokens,
+                                    vls[0],
+                                    vls[1],
+                                    vls[2],
+                                    vls[3],
+                                    vls[4],
+                                    vls[5],
+                                    n1_w_m,
+                                    n1_b_m,
+                                    *w_chunk,
+                                )
+                            start_idx = n_full
+                    if start_idx == 0:
+                        compiled_chunk6 = _get_compiled_dit_chunk6_fn()
+                        for c in range(0, n_full, 6):
+                            vls = (
+                                encoder_hidden_states[c : c + 6]
+                                if is_layerwise_encoder
+                                else (encoder_hidden_states,) * 6
+                            )
+                            ws = []
+                            for blk in self.transformer_blocks[c : c + 6]:
+                                a = blk.attn1
+                                ws.extend(
+                                    (
+                                        blk.norm1.linear.weight,
+                                        blk.norm1.linear.bias,
+                                        a.to_q.weight,
+                                        a.to_q.bias,
+                                        a.to_k.weight,
+                                        a.to_k.bias,
+                                        a.to_v.weight,
+                                        a.to_v.bias,
+                                        a.to_out[0].weight,
+                                        a.to_out[0].bias,
+                                        blk.ff.net[0].proj.weight,
+                                        blk.ff.net[0].proj.bias,
+                                        blk.ff.net[2].weight,
+                                        blk.ff.net[2].bias,
+                                    )
+                                )
+                            hidden_states = compiled_chunk6(
+                                hidden_states,
+                                temb_silu,
+                                block_enc_mask,
+                                heads,
+                                head_dim,
+                                n1_eps,
+                                n3_eps,
+                                dp,
+                                hfd,
+                                hfffd,
+                                g_approx,
+                                self.training,
+                                dead_prefix_tokens,
+                                use_bf16,
+                                vls[0],
+                                vls[1],
+                                vls[2],
+                                vls[3],
+                                vls[4],
+                                vls[5],
+                                *ws,
+                            )
+                        start_idx = n_full
+
+            # Process through transformer blocks
+            for idx in range(start_idx, len(self.transformer_blocks)):
+                block = self.transformer_blocks[idx]
+                is_comp = getattr(block, "_starvla_compiled", False)
+                if idx % 2 == 1 and self._interleave_self_attention:
+                    if is_comp:
+                        hidden_states = block(
+                            hidden_states,
+                            attention_mask=None,
+                            encoder_hidden_states=None,
+                            encoder_attention_mask=None,
+                            temb=temb,
+                            compute_bf16=use_bf16,
+                        )
+                    elif use_bf16:
+                        with torch.autocast("cuda", dtype=torch.bfloat16):
+                            hidden_states = block(
+                                hidden_states,
+                                attention_mask=None,
+                                encoder_hidden_states=None,
+                                encoder_attention_mask=None,
+                                temb=temb,
+                            )
+                    else:
+                        hidden_states = block(
+                            hidden_states,
+                            attention_mask=None,
+                            encoder_hidden_states=None,
+                            encoder_attention_mask=None,
+                            temb=temb,
+                        )
                 else:
-                    block_encoder_hidden_states = encoder_hidden_states
-                block_encoder_attention_mask = encoder_attention_mask if self.config.use_encoder_attention_mask else None
-                if self.config.use_alternate_vl_dit:
-                    # Count cross-attention blocks only: every other block is self-attention.
-                    block_encoder_attention_mask = (
-                        non_image_attention_mask
-                        if idx % (2 * self.config.attend_text_every_n_blocks) == 0
-                        else image_attention_mask
-                    )
-                if dead_prefix_tokens > 0 and getattr(block, "_starvla_compiled", False):
-                    hidden_states = block(
-                        hidden_states,
-                        attention_mask=None,
-                        encoder_hidden_states=block_encoder_hidden_states,
-                        encoder_attention_mask=block_encoder_attention_mask,
-                        temb=temb,
-                        dead_prefix_tokens=dead_prefix_tokens,
-                    )
-                else:
-                    hidden_states = block(
-                        hidden_states,
-                        attention_mask=None,
-                        encoder_hidden_states=block_encoder_hidden_states,
-                        encoder_attention_mask=block_encoder_attention_mask,
-                        temb=temb,
-                    )
-            all_hidden_states.append(hidden_states)
+                    if is_layerwise_encoder:
+                        block_encoder_hidden_states = encoder_hidden_states[idx]
+                    else:
+                        block_encoder_hidden_states = encoder_hidden_states
+                    block_encoder_attention_mask = encoder_attention_mask if self.config.use_encoder_attention_mask else None
+                    if self.config.use_alternate_vl_dit:
+                        # Count cross-attention blocks only: every other block is self-attention.
+                        block_encoder_attention_mask = (
+                            non_image_attention_mask
+                            if idx % (2 * self.config.attend_text_every_n_blocks) == 0
+                            else image_attention_mask
+                        )
+                    if is_comp:
+                        hidden_states = block(
+                            hidden_states,
+                            attention_mask=None,
+                            encoder_hidden_states=block_encoder_hidden_states,
+                            encoder_attention_mask=block_encoder_attention_mask,
+                            temb=temb,
+                            dead_prefix_tokens=dead_prefix_tokens,
+                            compute_bf16=use_bf16,
+                        )
+                    elif use_bf16:
+                        with torch.autocast("cuda", dtype=torch.bfloat16):
+                            hidden_states = block(
+                                hidden_states,
+                                attention_mask=None,
+                                encoder_hidden_states=block_encoder_hidden_states,
+                                encoder_attention_mask=block_encoder_attention_mask,
+                                temb=temb,
+                            )
+                    else:
+                        hidden_states = block(
+                            hidden_states,
+                            attention_mask=None,
+                            encoder_hidden_states=block_encoder_hidden_states,
+                            encoder_attention_mask=block_encoder_attention_mask,
+                            temb=temb,
+                        )
+                all_hidden_states.append(hidden_states)
+
+        if use_bf16 and hidden_states.dtype != orig_h_dtype:
+            hidden_states = hidden_states.to(orig_h_dtype)
 
         if return_pre_output:
             if return_all_hidden_states:

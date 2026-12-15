@@ -263,6 +263,7 @@ class VLATrainer(TrainerUtils):
         self._opt_fused_clip_adamw = os.environ.get("OPT_FUSED_CLIP_ADAMW", "0") == "1"
         self._opt_triton_adamw = os.environ.get("OPT_TRITON_ADAMW", "0") == "1"
         self._opt_overlap_zero_grad = os.environ.get("OPT_OVERLAP_ZERO_GRAD", "0") == "1"
+        self._opt_overlap_grad_norm = os.environ.get("OPT_OVERLAP_GRAD_NORM", "0") == "1"
         self._opt_prefetch_batch = os.environ.get("OPT_PREFETCH_BATCH", "0") == "1"
         self._grads_already_cleared = False
         self._prefetch_executor = None
@@ -307,7 +308,48 @@ class VLATrainer(TrainerUtils):
 
             register_fsdp_forward_method(self.model, "predict_action")
 
+        self._setup_overlap_grad_norm()
         self._init_wandb()
+
+    def _setup_overlap_grad_norm(self):
+        """Overlap non-vision/non-embed L2 grad norm on a side stream while Vision backward runs."""
+        if not (self._opt_overlap_grad_norm and self._opt_triton_adamw):
+            return
+        if self.config.trainer.gradient_clipping is None:
+            return
+        if self.accelerator.gradient_accumulation_steps != 1:
+            return
+        if dist.is_initialized() or getattr(self.accelerator, "scaler", None) is not None:
+            return
+        cand_opt = self.optimizer.optimizer if hasattr(self.optimizer, "optimizer") else self.optimizer
+        if not hasattr(cand_opt, "start_overlap_grad_norm"):
+            return
+        unwrapped = _unwrap_model(self.accelerator, self.model)
+        qwen_iface = getattr(unwrapped, "qwen_vl_interface", None)
+        if qwen_iface is None or not hasattr(qwen_iface, "_on_vis_bwd_launched"):
+            return
+        qwen_m = getattr(getattr(qwen_iface, "model", None), "model", None)
+        visual = getattr(qwen_m, "visual", None)
+        lm = getattr(qwen_m, "language_model", None)
+        lm_layers = getattr(lm, "layers", None) if lm is not None else None
+        if visual is None or lm_layers is None:
+            return
+        # Strictly overlap ONLY language_model.layers params: in the autograd DAG, cg_llm_bwd
+        # is a strict causal predecessor of cg_vis_bwd, so every lm.layers param grad is
+        # 100% finalized before ev_before_vis fires (unlike sibling branches such as action_encoder).
+        ready_ids = {id(p) for p in lm_layers.parameters()}
+        deferred_ids = {
+            id(p)
+            for g in cand_opt.param_groups
+            for p in g["params"]
+            if id(p) not in ready_ids
+        }
+        deferred_frozen = frozenset(deferred_ids)
+
+        def _on_vis_bwd(ev_before_vis):
+            cand_opt.start_overlap_grad_norm(ev_before_vis, deferred_frozen)
+
+        qwen_iface._on_vis_bwd_launched = _on_vis_bwd
 
     def _calculate_total_batch_size(self):
         """Calculate global batch size."""

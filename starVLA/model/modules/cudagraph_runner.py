@@ -47,7 +47,7 @@ class _GraphEntry:
 
 class _CUDAGraphFunction(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, entry: _GraphEntry, pre_replay_fn, n_dyn: int, *args):
+    def forward(ctx, entry: _GraphEntry, pre_replay_fn, post_bwd_launch_fn, n_dyn: int, *args):
         dyn_inputs = args[:n_dyn]
         with torch.no_grad():
             for s_in, x in zip(entry.static_inputs, dyn_inputs):
@@ -56,6 +56,7 @@ class _CUDAGraphFunction(torch.autograd.Function):
             pre_replay_fn(entry.meta)
         entry.g_fwd.replay()
         ctx.entry = entry
+        ctx.post_bwd_launch_fn = post_bwd_launch_fn
         ctx.n_dyn = n_dyn
         ctx.n_tail = len(args) - n_dyn
         # Return detached views/references bound to this autograd Function node
@@ -82,7 +83,13 @@ class _CUDAGraphFunction(torch.autograd.Function):
                 else:
                     entry.static_grad_outs[i].copy_(g)
                     entry.grad_is_zero[i] = False
+        ev_before = None
+        if ctx.post_bwd_launch_fn is not None:
+            ev_before = torch.cuda.Event()
+            ev_before.record()
         entry.g_bwd.replay()
+        if ctx.post_bwd_launch_fn is not None:
+            ctx.post_bwd_launch_fn(ev_before)
 
         in_grads = [None] * ctx.n_dyn
         for idx, g_t in zip(entry.req_in_indices, entry.static_in_grads):
@@ -99,9 +106,9 @@ class _CUDAGraphFunction(torch.autograd.Function):
                         p.grad = sg
                     else:
                         p.grad.add_(sg)
-            return (None, None, None, *in_grads, None)
+            return (None, None, None, None, *in_grads, None)
 
-        return (None, None, None, *in_grads, *entry.static_param_grads)
+        return (None, None, None, None, *in_grads, *entry.static_param_grads)
 
 
 class StaticModuleCUDAGraph:
@@ -128,6 +135,7 @@ class StaticModuleCUDAGraph:
         pre_replay_fn: Optional[Callable[[Any], None]] = None,
         capture_enter_fn: Optional[Callable[[], Any]] = None,
         capture_exit_fn: Optional[Callable[[Any], Any]] = None,
+        post_bwd_launch_fn: Optional[Callable[[Any], None]] = None,
     ):
         dyn_inputs = tuple(dyn_inputs)
         if key in self._failed_keys:
@@ -154,11 +162,13 @@ class StaticModuleCUDAGraph:
 
         if entry.zerocopy_grads:
             outs = _CUDAGraphFunction.apply(
-                entry, pre_replay_fn, len(dyn_inputs), *dyn_inputs, entry.grad_anchor
+                entry, pre_replay_fn, post_bwd_launch_fn, len(dyn_inputs), *dyn_inputs, entry.grad_anchor
             )
         else:
             params_t = tuple(params)
-            outs = _CUDAGraphFunction.apply(entry, pre_replay_fn, len(dyn_inputs), *dyn_inputs, *params_t)
+            outs = _CUDAGraphFunction.apply(
+                entry, pre_replay_fn, post_bwd_launch_fn, len(dyn_inputs), *dyn_inputs, *params_t
+            )
         return outs[0] if entry.single_out else outs
 
     def _capture(
