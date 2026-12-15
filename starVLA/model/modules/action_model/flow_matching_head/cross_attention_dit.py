@@ -15,12 +15,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+import types
 from typing import Optional
 
 import torch
 import torch.nn.functional as F
 from diffusers import ConfigMixin, ModelMixin
 from diffusers.configuration_utils import register_to_config
+from diffusers.models.activations import GELU as DiffusersGELU
 from diffusers.models.attention import Attention, FeedForward
 from diffusers.models.embeddings import (
     SinusoidalPositionalEmbedding,
@@ -28,6 +31,955 @@ from diffusers.models.embeddings import (
     Timesteps,
 )
 from torch import nn
+
+try:
+    import triton
+    import triton.language as tl
+
+    _HAS_TRITON = True
+except Exception:
+    triton = None
+    tl = None
+    _HAS_TRITON = False
+
+
+_SLICED_DROPOUT_DUMMY_CACHE: dict = {}
+_TRITON_DROPOUT_DEV_META: dict = {}  # dev_idx -> (verified_ok: bool, sm_count: int, gen)
+
+
+if _HAS_TRITON:
+
+    @triton.jit
+    def _philox4x32_10_curand(c0, c1, c2, c3, k0, k1):
+        M0: tl.constexpr = 0xD2511F53
+        M1: tl.constexpr = 0xCD9E8D57
+        W0: tl.constexpr = 0x9E3779B9
+        W1: tl.constexpr = 0xBB67AE85
+        for r in tl.static_range(10):
+            hi0 = tl.math.umulhi(M0, c0)
+            lo0 = (M0 * c0).to(tl.uint32)
+            hi1 = tl.math.umulhi(M1, c2)
+            lo1 = (M1 * c2).to(tl.uint32)
+            c0_n = hi1 ^ c1 ^ k0
+            c1_n = lo1
+            c2_n = hi0 ^ c3 ^ k1
+            c3_n = lo0
+            c0, c1, c2, c3 = c0_n, c1_n, c2_n, c3_n
+            if r < 9:
+                k0 = (k0 + W0).to(tl.uint32)
+                k1 = (k1 + W1).to(tl.uint32)
+        return c0, c1, c2, c3
+
+    @triton.jit
+    def _curand_uniform(x):
+        return x.to(tl.float32) * 2.3283064e-10 + 1.1641532e-10
+
+    @triton.jit
+    def _triton_sliced_dropout_fwd_kernel(
+        x_ptr,
+        res_ptr,
+        out_ptr,
+        mask_ptr,
+        total_live_vecs,
+        live_vecs_per_batch,
+        full_vecs_per_batch,
+        dead_vecs_per_batch,
+        total_threads,
+        seed_lo,
+        seed_hi,
+        base_ctr,
+        delta_ctr,
+        keep_prob,
+        scale,
+        IS_DOUBLE: tl.constexpr,
+        ADD_RES: tl.constexpr,
+        BLOCK_VECS: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        v_idx = pid * BLOCK_VECS + tl.arange(0, BLOCK_VECS)
+        valid = v_idx < total_live_vecs
+
+        b = v_idx // live_vecs_per_batch
+        rem = v_idx - b * live_vecs_per_batch
+        full_vec_idx = b * full_vecs_per_batch + dead_vecs_per_batch + rem
+
+        loop_idx = full_vec_idx // total_threads
+        tid = full_vec_idx - loop_idx * total_threads
+
+        ctr1 = base_ctr + loop_idx.to(tl.uint64)
+        c0 = (ctr1 & 0xFFFFFFFF).to(tl.uint32)
+        c1 = ((ctr1 >> 32) & 0xFFFFFFFF).to(tl.uint32)
+        c2 = tid.to(tl.uint32)
+        c3 = tl.zeros_like(c0)
+        k0 = tl.full(c0.shape, seed_lo, dtype=tl.uint32)
+        k1 = tl.full(c0.shape, seed_hi, dtype=tl.uint32)
+
+        r0, r1, r2, r3 = _philox4x32_10_curand(c0, c1, c2, c3, k0, k1)
+        m0 = _curand_uniform(r0) < keep_prob
+        m1 = _curand_uniform(r1) < keep_prob
+        m2 = _curand_uniform(r2) < keep_prob
+        m3 = _curand_uniform(r3) < keep_prob
+
+        base_el = v_idx * 4
+        x0 = tl.load(x_ptr + base_el + 0, mask=valid, other=0.0)
+        x1 = tl.load(x_ptr + base_el + 1, mask=valid, other=0.0)
+        x2 = tl.load(x_ptr + base_el + 2, mask=valid, other=0.0)
+        x3 = tl.load(x_ptr + base_el + 3, mask=valid, other=0.0)
+
+        y0 = tl.where(m0, x0 * scale, 0.0)
+        y1 = tl.where(m1, x1 * scale, 0.0)
+        y2 = tl.where(m2, x2 * scale, 0.0)
+        y3 = tl.where(m3, x3 * scale, 0.0)
+
+        if IS_DOUBLE:
+            ctr2 = ctr1 + delta_ctr
+            c0_2 = (ctr2 & 0xFFFFFFFF).to(tl.uint32)
+            c1_2 = ((ctr2 >> 32) & 0xFFFFFFFF).to(tl.uint32)
+            r0_2, r1_2, r2_2, r3_2 = _philox4x32_10_curand(c0_2, c1_2, c2, c3, k0, k1)
+            n0 = _curand_uniform(r0_2) < keep_prob
+            n1 = _curand_uniform(r1_2) < keep_prob
+            n2 = _curand_uniform(r2_2) < keep_prob
+            n3 = _curand_uniform(r3_2) < keep_prob
+            y0 = tl.where(n0, y0 * scale, 0.0)
+            y1 = tl.where(n1, y1 * scale, 0.0)
+            y2 = tl.where(n2, y2 * scale, 0.0)
+            y3 = tl.where(n3, y3 * scale, 0.0)
+            m0 = m0 & n0
+            m1 = m1 & n1
+            m2 = m2 & n2
+            m3 = m3 & n3
+
+        if ADD_RES:
+            y0 = y0 + tl.load(res_ptr + base_el + 0, mask=valid, other=0.0)
+            y1 = y1 + tl.load(res_ptr + base_el + 1, mask=valid, other=0.0)
+            y2 = y2 + tl.load(res_ptr + base_el + 2, mask=valid, other=0.0)
+            y3 = y3 + tl.load(res_ptr + base_el + 3, mask=valid, other=0.0)
+
+        tl.store(out_ptr + base_el + 0, y0, mask=valid)
+        tl.store(out_ptr + base_el + 1, y1, mask=valid)
+        tl.store(out_ptr + base_el + 2, y2, mask=valid)
+        tl.store(out_ptr + base_el + 3, y3, mask=valid)
+
+        packed = (
+            m0.to(tl.uint8)
+            | (m1.to(tl.uint8) << 1)
+            | (m2.to(tl.uint8) << 2)
+            | (m3.to(tl.uint8) << 3)
+        )
+        tl.store(mask_ptr + v_idx, packed, mask=valid)
+
+    @triton.jit
+    def _triton_sliced_dropout_cg_fwd_kernel(
+        x_ptr,
+        res_ptr,
+        out_ptr,
+        mask_ptr,
+        rng_ptr,
+        total_live_vecs,
+        live_vecs_per_batch,
+        full_vecs_per_batch,
+        dead_vecs_per_batch,
+        total_threads,
+        layer_ctr_off,
+        delta_ctr,
+        keep_prob,
+        scale,
+        IS_DOUBLE: tl.constexpr,
+        ADD_RES: tl.constexpr,
+        BLOCK_VECS: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        v_idx = pid * BLOCK_VECS + tl.arange(0, BLOCK_VECS)
+        valid = v_idx < total_live_vecs
+
+        b = v_idx // live_vecs_per_batch
+        rem = v_idx - b * live_vecs_per_batch
+        full_vec_idx = b * full_vecs_per_batch + dead_vecs_per_batch + rem
+
+        loop_idx = full_vec_idx // total_threads
+        tid = full_vec_idx - loop_idx * total_threads
+
+        seed_lo = tl.load(rng_ptr + 0).to(tl.uint32)
+        seed_hi = tl.load(rng_ptr + 1).to(tl.uint32)
+        base_ctr = tl.load(rng_ptr + 2).to(tl.uint64) + layer_ctr_off.to(tl.uint64)
+
+        ctr1 = base_ctr + loop_idx.to(tl.uint64)
+        c0 = (ctr1 & 0xFFFFFFFF).to(tl.uint32)
+        c1 = ((ctr1 >> 32) & 0xFFFFFFFF).to(tl.uint32)
+        c2 = tid.to(tl.uint32)
+        c3 = tl.zeros_like(c0)
+        k0 = tl.full(c0.shape, seed_lo, dtype=tl.uint32)
+        k1 = tl.full(c0.shape, seed_hi, dtype=tl.uint32)
+
+        r0, r1, r2, r3 = _philox4x32_10_curand(c0, c1, c2, c3, k0, k1)
+        m0 = _curand_uniform(r0) < keep_prob
+        m1 = _curand_uniform(r1) < keep_prob
+        m2 = _curand_uniform(r2) < keep_prob
+        m3 = _curand_uniform(r3) < keep_prob
+
+        base_el = v_idx * 4
+        x0 = tl.load(x_ptr + base_el + 0, mask=valid, other=0.0)
+        x1 = tl.load(x_ptr + base_el + 1, mask=valid, other=0.0)
+        x2 = tl.load(x_ptr + base_el + 2, mask=valid, other=0.0)
+        x3 = tl.load(x_ptr + base_el + 3, mask=valid, other=0.0)
+
+        y0 = tl.where(m0, x0 * scale, 0.0)
+        y1 = tl.where(m1, x1 * scale, 0.0)
+        y2 = tl.where(m2, x2 * scale, 0.0)
+        y3 = tl.where(m3, x3 * scale, 0.0)
+
+        if IS_DOUBLE:
+            ctr2 = ctr1 + delta_ctr
+            c0_2 = (ctr2 & 0xFFFFFFFF).to(tl.uint32)
+            c1_2 = ((ctr2 >> 32) & 0xFFFFFFFF).to(tl.uint32)
+            r0_2, r1_2, r2_2, r3_2 = _philox4x32_10_curand(c0_2, c1_2, c2, c3, k0, k1)
+            n0 = _curand_uniform(r0_2) < keep_prob
+            n1 = _curand_uniform(r1_2) < keep_prob
+            n2 = _curand_uniform(r2_2) < keep_prob
+            n3 = _curand_uniform(r3_2) < keep_prob
+            y0 = tl.where(n0, y0 * scale, 0.0)
+            y1 = tl.where(n1, y1 * scale, 0.0)
+            y2 = tl.where(n2, y2 * scale, 0.0)
+            y3 = tl.where(n3, y3 * scale, 0.0)
+            m0 = m0 & n0
+            m1 = m1 & n1
+            m2 = m2 & n2
+            m3 = m3 & n3
+
+        if ADD_RES:
+            y0 = y0 + tl.load(res_ptr + base_el + 0, mask=valid, other=0.0)
+            y1 = y1 + tl.load(res_ptr + base_el + 1, mask=valid, other=0.0)
+            y2 = y2 + tl.load(res_ptr + base_el + 2, mask=valid, other=0.0)
+            y3 = y3 + tl.load(res_ptr + base_el + 3, mask=valid, other=0.0)
+
+        tl.store(out_ptr + base_el + 0, y0, mask=valid)
+        tl.store(out_ptr + base_el + 1, y1, mask=valid)
+        tl.store(out_ptr + base_el + 2, y2, mask=valid)
+        tl.store(out_ptr + base_el + 3, y3, mask=valid)
+
+        packed = (
+            m0.to(tl.uint8)
+            | (m1.to(tl.uint8) << 1)
+            | (m2.to(tl.uint8) << 2)
+            | (m3.to(tl.uint8) << 3)
+        )
+        tl.store(mask_ptr + v_idx, packed, mask=valid)
+
+    @triton.jit
+    def _triton_sliced_dropout_bwd_kernel(
+        dy_ptr,
+        mask_ptr,
+        dx_ptr,
+        total_live_vecs,
+        scale,
+        IS_DOUBLE: tl.constexpr,
+        BLOCK_VECS: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        v_idx = pid * BLOCK_VECS + tl.arange(0, BLOCK_VECS)
+        valid = v_idx < total_live_vecs
+        packed = tl.load(mask_ptr + v_idx, mask=valid, other=0)
+        m0 = (packed & 1) != 0
+        m1 = (packed & 2) != 0
+        m2 = (packed & 4) != 0
+        m3 = (packed & 8) != 0
+        base_el = v_idx * 4
+        dy0 = tl.load(dy_ptr + base_el + 0, mask=valid, other=0.0)
+        dy1 = tl.load(dy_ptr + base_el + 1, mask=valid, other=0.0)
+        dy2 = tl.load(dy_ptr + base_el + 2, mask=valid, other=0.0)
+        dy3 = tl.load(dy_ptr + base_el + 3, mask=valid, other=0.0)
+        if IS_DOUBLE:
+            dx0 = tl.where(m0, (dy0 * scale) * scale, 0.0)
+            dx1 = tl.where(m1, (dy1 * scale) * scale, 0.0)
+            dx2 = tl.where(m2, (dy2 * scale) * scale, 0.0)
+            dx3 = tl.where(m3, (dy3 * scale) * scale, 0.0)
+        else:
+            dx0 = tl.where(m0, dy0 * scale, 0.0)
+            dx1 = tl.where(m1, dy1 * scale, 0.0)
+            dx2 = tl.where(m2, dy2 * scale, 0.0)
+            dx3 = tl.where(m3, dy3 * scale, 0.0)
+        tl.store(dx_ptr + base_el + 0, dx0, mask=valid)
+        tl.store(dx_ptr + base_el + 1, dx1, mask=valid)
+        tl.store(dx_ptr + base_el + 2, dx2, mask=valid)
+        tl.store(dx_ptr + base_el + 3, dx3, mask=valid)
+
+
+def _get_triton_dropout_meta(dev_idx: int):
+    global _ACTIVE_CG_DROPOUT_CTX
+    meta = _TRITON_DROPOUT_DEV_META.get(dev_idx)
+    if meta is not None:
+        return meta
+    if not _HAS_TRITON or not torch.cuda.is_available():
+        meta = (False, 0, None)
+        _TRITON_DROPOUT_DEV_META[dev_idx] = meta
+        return meta
+    sm_count = torch.cuda.get_device_properties(dev_idx).multi_processor_count
+    gen = torch.cuda.default_generators[dev_idx]
+    # Live bitwise self-check against PyTorch's native F.dropout (saving/restoring RNG & CG ctx)
+    saved_state = gen.get_state()
+    saved_cg_ctx = _ACTIVE_CG_DROPOUT_CTX
+    _ACTIVE_CG_DROPOUT_CTX = None
+    ok = False
+    try:
+        x_full = torch.ones((4, 40, 256), device=torch.device("cuda", dev_idx), dtype=torch.float32)
+        x_live = x_full[:, 32:, :].contiguous()
+        gen.manual_seed(987654321)
+        y_ref = F.dropout(x_full, p=0.2, training=True)[:, 32:, :]
+        off_ref = gen.get_offset()
+
+        gen.manual_seed(987654321)
+        y_tri, _ = _run_triton_sliced_dropout_fwd(x_live, None, 0.2, 32, False, False, sm_count, gen)
+        off_tri = gen.get_offset()
+        ok = (off_ref == off_tri) and torch.equal(y_ref, y_tri)
+    except Exception:
+        ok = False
+    finally:
+        _ACTIVE_CG_DROPOUT_CTX = saved_cg_ctx
+        gen.set_state(saved_state)
+    meta = (ok, sm_count, gen)
+    _TRITON_DROPOUT_DEV_META[dev_idx] = meta
+    return meta
+
+
+_ACTIVE_CG_DROPOUT_CTX = None  # [rng_buf_gpu, ctr_offset_accum_u64, total_byte_advance]
+
+
+def _run_triton_sliced_dropout_fwd(
+    x_live: torch.Tensor,
+    residual: Optional[torch.Tensor],
+    p: float,
+    dead_tokens: int,
+    is_double: bool,
+    add_res: bool,
+    sm_count: int,
+    gen,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    b_sz, t_live, dim = x_live.shape
+    t_full = dead_tokens + t_live
+    full_numel = b_sz * t_full * dim
+    block_size = 256
+    max_blocks = sm_count * 8
+    grid_ref = min((full_numel + block_size * 4 - 1) // (block_size * 4), max_blocks)
+    total_threads = grid_ref * block_size
+    counter_offset = ((full_numel - 1) // (total_threads * 4) + 1) * 4
+    advance_bytes = 2 * counter_offset if is_double else counter_offset
+
+    x_c = x_live.contiguous()
+    res_c = residual.contiguous() if (add_res and residual is not None) else x_c
+    total_live_vecs = x_c.numel() // 4
+    out = torch.empty_like(x_c)
+    packed_mask = torch.empty((total_live_vecs,), device=x_c.device, dtype=torch.uint8)
+    BLOCK_VECS = 256
+    grid = ((total_live_vecs + BLOCK_VECS - 1) // BLOCK_VECS,)
+
+    cg_ctx = _ACTIVE_CG_DROPOUT_CTX
+    if cg_ctx is not None:
+        rng_buf = cg_ctx[0]
+        layer_off = cg_ctx[1]
+        cg_ctx[1] = layer_off + (advance_bytes >> 2)
+        cg_ctx[2] += advance_bytes
+        _triton_sliced_dropout_cg_fwd_kernel[grid](
+            x_c,
+            res_c,
+            out,
+            packed_mask,
+            rng_buf,
+            total_live_vecs,
+            (t_live * dim) // 4,
+            (t_full * dim) // 4,
+            (dead_tokens * dim) // 4,
+            total_threads,
+            layer_off,
+            counter_offset >> 2,
+            1.0 - p,
+            1.0 / (1.0 - p),
+            IS_DOUBLE=is_double,
+            ADD_RES=add_res,
+            BLOCK_VECS=BLOCK_VECS,
+        )
+        return out, packed_mask
+
+    seed = gen.initial_seed()
+    offset = gen.get_offset()
+    gen.set_offset(offset + advance_bytes)
+
+    seed_lo = seed & 0xFFFFFFFF
+    seed_hi = (seed >> 32) & 0xFFFFFFFF
+    base_ctr = offset >> 2
+    delta_ctr = counter_offset >> 2
+
+    _triton_sliced_dropout_fwd_kernel[grid](
+        x_c,
+        res_c,
+        out,
+        packed_mask,
+        total_live_vecs,
+        (t_live * dim) // 4,
+        (t_full * dim) // 4,
+        (dead_tokens * dim) // 4,
+        total_threads,
+        seed_lo,
+        seed_hi,
+        base_ctr,
+        delta_ctr,
+        1.0 - p,
+        1.0 / (1.0 - p),
+        IS_DOUBLE=is_double,
+        ADD_RES=add_res,
+        BLOCK_VECS=BLOCK_VECS,
+    )
+    return out, packed_mask
+
+
+def _run_triton_sliced_dropout_bwd(
+    grad_out: torch.Tensor, packed_mask: torch.Tensor, scale: float, is_double: bool
+) -> torch.Tensor:
+    g_c = grad_out.contiguous()
+    total_live_vecs = g_c.numel() // 4
+    dx = torch.empty_like(g_c)
+    BLOCK_VECS = 256
+    grid = ((total_live_vecs + BLOCK_VECS - 1) // BLOCK_VECS,)
+    _triton_sliced_dropout_bwd_kernel[grid](
+        g_c,
+        packed_mask,
+        dx,
+        total_live_vecs,
+        scale,
+        IS_DOUBLE=is_double,
+        BLOCK_VECS=BLOCK_VECS,
+    )
+    return dx
+
+
+@torch.library.custom_op("starvla::sliced_dropout_bwd_fast", mutates_args=())
+def _sliced_dropout_bwd_fast_op(
+    grad_out: torch.Tensor, packed_mask: torch.Tensor, scale: float, is_double: bool
+) -> torch.Tensor:
+    return _run_triton_sliced_dropout_bwd(grad_out, packed_mask, scale, is_double)
+
+
+@_sliced_dropout_bwd_fast_op.register_fake
+def _sliced_dropout_bwd_fast_fake(
+    grad_out: torch.Tensor, packed_mask: torch.Tensor, scale: float, is_double: bool
+) -> torch.Tensor:
+    return torch.empty_like(grad_out)
+
+
+@torch.library.custom_op("starvla::sliced_dropout_fast", mutates_args=())
+def _sliced_dropout_fast_op(x_live: torch.Tensor, p: float, dead_tokens: int) -> tuple[torch.Tensor, torch.Tensor]:
+    ok, sm_count, gen = _get_triton_dropout_meta(x_live.device.index)
+    if ok and x_live.dtype == torch.float32 and (x_live.shape[-1] % 4 == 0):
+        return _run_triton_sliced_dropout_fwd(x_live, None, p, dead_tokens, False, False, sm_count, gen)
+    # Fallback to reference _fused_dropout path (pack mask into uint8 matching shape)
+    out, mask_live = _sliced_dropout_op(x_live, p, dead_tokens)
+    m4 = mask_live.view(-1, 4)
+    packed = m4[:, 0] | (m4[:, 1] << 1) | (m4[:, 2] << 2) | (m4[:, 3] << 3)
+    return out, packed
+
+
+@_sliced_dropout_fast_op.register_fake
+def _sliced_dropout_fast_fake(x_live: torch.Tensor, p: float, dead_tokens: int):
+    return torch.empty_like(x_live), torch.empty((x_live.numel() // 4,), device=x_live.device, dtype=torch.uint8)
+
+
+def _sliced_dropout_fast_setup(ctx, inputs, output):
+    _, p, _ = inputs
+    _, packed_mask = output
+    ctx.scale = 1.0 / (1.0 - p)
+    ctx.save_for_backward(packed_mask)
+
+
+def _sliced_dropout_fast_bwd(ctx, grad_out, _grad_mask):
+    (packed_mask,) = ctx.saved_tensors
+    return _sliced_dropout_bwd_fast_op(grad_out, packed_mask, ctx.scale, False), None, None
+
+
+_sliced_dropout_fast_op.register_autograd(_sliced_dropout_fast_bwd, setup_context=_sliced_dropout_fast_setup)
+
+
+@torch.library.custom_op("starvla::sliced_dropout_add_fast", mutates_args=())
+def _sliced_dropout_add_fast_op(
+    x_live: torch.Tensor, residual: torch.Tensor, p: float, dead_tokens: int, is_double: bool
+) -> tuple[torch.Tensor, torch.Tensor]:
+    ok, sm_count, gen = _get_triton_dropout_meta(x_live.device.index)
+    if ok and x_live.dtype == torch.float32 and residual.dtype == torch.float32 and (x_live.shape[-1] % 4 == 0):
+        return _run_triton_sliced_dropout_fwd(x_live, residual, p, dead_tokens, is_double, True, sm_count, gen)
+    out, m1 = _sliced_dropout_op(x_live, p, dead_tokens)
+    if is_double:
+        out, m2 = _sliced_dropout_op(out, p, dead_tokens)
+        m1 = m1 & m2
+    m4 = m1.view(-1, 4)
+    packed = m4[:, 0] | (m4[:, 1] << 1) | (m4[:, 2] << 2) | (m4[:, 3] << 3)
+    return out + residual, packed
+
+
+@_sliced_dropout_add_fast_op.register_fake
+def _sliced_dropout_add_fast_fake(
+    x_live: torch.Tensor, residual: torch.Tensor, p: float, dead_tokens: int, is_double: bool
+):
+    return torch.empty_like(x_live), torch.empty((x_live.numel() // 4,), device=x_live.device, dtype=torch.uint8)
+
+
+def _sliced_dropout_add_fast_setup(ctx, inputs, output):
+    _, _, p, _, is_double = inputs
+    _, packed_mask = output
+    ctx.scale = 1.0 / (1.0 - p)
+    ctx.is_double = is_double
+    ctx.save_for_backward(packed_mask)
+
+
+def _sliced_dropout_add_fast_bwd(ctx, grad_out, _grad_mask):
+    (packed_mask,) = ctx.saved_tensors
+    dx = _sliced_dropout_bwd_fast_op(grad_out, packed_mask, ctx.scale, ctx.is_double)
+    return dx, grad_out, None, None, None
+
+
+_sliced_dropout_add_fast_op.register_autograd(_sliced_dropout_add_fast_bwd, setup_context=_sliced_dropout_add_fast_setup)
+
+
+_OPT_FAST_SLICED_DROPOUT_FLAG: Optional[bool] = None
+_DIT_LINEAR_FN = F.linear
+_OPT_DIT_MERGED_TEMB_FLAG: bool = False
+
+
+def _use_fast_sliced_dropout() -> bool:
+    global _OPT_FAST_SLICED_DROPOUT_FLAG
+    if _OPT_FAST_SLICED_DROPOUT_FLAG is None:
+        _OPT_FAST_SLICED_DROPOUT_FLAG = os.environ.get("OPT_FAST_SLICED_DROPOUT", "0") == "1"
+    return _OPT_FAST_SLICED_DROPOUT_FLAG
+
+
+def _configure_dit_linear_and_temb():
+    global _DIT_LINEAR_FN, _OPT_DIT_MERGED_TEMB_FLAG
+    _OPT_DIT_MERGED_TEMB_FLAG = os.environ.get("OPT_DIT_MERGED_TEMB", "0") == "1"
+    if os.environ.get("OPT_CUBLASLT_DIT", "0") == "1" or os.environ.get("OPT_CUBLASLT_LINEAR", "0") == "1":
+        try:
+            from starVLA.model.modules.cublaslt_linear import cublaslt_linear_fast, is_available
+            if is_available():
+                _DIT_LINEAR_FN = cublaslt_linear_fast
+                return
+        except Exception:
+            pass
+    _DIT_LINEAR_FN = F.linear
+
+
+def _use_merged_temb() -> bool:
+    return _OPT_DIT_MERGED_TEMB_FLAG
+
+
+def _dit_linear(x: torch.Tensor, w: torch.Tensor, b: Optional[torch.Tensor] = None) -> torch.Tensor:
+    return _DIT_LINEAR_FN(x, w, b)
+
+
+@torch.library.custom_op("starvla::sliced_dropout", mutates_args=())
+def _sliced_dropout_op(x_live: torch.Tensor, p: float, dead_tokens: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Bitwise-exact CUDA dropout on the trailing live token slice [:, dead_tokens:, :].
+
+    Produces the exact same Bernoulli mask and CUDA Philox RNG advance as running
+    ``F.dropout`` on the full ``(B, dead_tokens + T_live, D)`` tensor while only
+    materializing and saving the compact ``(B, T_live, D)`` mask for backward.
+    """
+    b_sz, t_live, dim = x_live.shape
+    key = (b_sz, t_live + dead_tokens, dim, x_live.device)
+    dummy = _SLICED_DROPOUT_DUMMY_CACHE.get(key)
+    if dummy is None:
+        dummy = torch.empty((b_sz, t_live + dead_tokens, dim), device=x_live.device, dtype=torch.float16)
+        if len(_SLICED_DROPOUT_DUMMY_CACHE) < 16:
+            _SLICED_DROPOUT_DUMMY_CACHE[key] = dummy
+    _, full_mask = torch._fused_dropout(dummy, 1.0 - p)
+    mask_live = full_mask[:, dead_tokens:, :].contiguous()
+    out = torch._masked_scale(x_live.contiguous(), mask_live, 1.0 / (1.0 - p))
+    return out, mask_live
+
+
+@_sliced_dropout_op.register_fake
+def _sliced_dropout_fake(x_live: torch.Tensor, p: float, dead_tokens: int):
+    return torch.empty_like(x_live), torch.empty(x_live.shape, device=x_live.device, dtype=torch.uint8)
+
+
+def _sliced_dropout_setup(ctx, inputs, output):
+    _, p, _ = inputs
+    _, mask_live = output
+    ctx.scale = 1.0 / (1.0 - p)
+    ctx.save_for_backward(mask_live)
+
+
+def _sliced_dropout_bwd(ctx, grad_out, _grad_mask):
+    (mask_live,) = ctx.saved_tensors
+    return torch._masked_scale(grad_out.contiguous(), mask_live, ctx.scale), None, None
+
+
+_sliced_dropout_op.register_autograd(_sliced_dropout_bwd, setup_context=_sliced_dropout_setup)
+
+
+def _apply_dropout(x: torch.Tensor, p: float, training: bool, dead_prefix_tokens: int = 0) -> torch.Tensor:
+    if not training or p <= 0.0:
+        return x
+    if dead_prefix_tokens > 0 and x.device.type == "cuda" and x.ndim == 3:
+        if _use_fast_sliced_dropout() and x.dtype == torch.float32 and (x.shape[-1] % 4 == 0):
+            return _sliced_dropout_fast_op(x, p, dead_prefix_tokens)[0]
+        return _sliced_dropout_op(x, p, dead_prefix_tokens)[0]
+    return F.dropout(x, p=p, training=True)
+
+
+def _apply_dropout_add(
+    x: torch.Tensor,
+    residual: torch.Tensor,
+    p: float,
+    has_second_dropout: bool,
+    training: bool,
+    dead_prefix_tokens: int = 0,
+) -> torch.Tensor:
+    if not training or p <= 0.0:
+        return x + residual
+    if (
+        dead_prefix_tokens > 0
+        and _use_fast_sliced_dropout()
+        and x.device.type == "cuda"
+        and x.ndim == 3
+        and x.dtype == torch.float32
+        and residual.dtype == torch.float32
+        and (x.shape[-1] % 4 == 0)
+    ):
+        return _sliced_dropout_add_fast_op(x, residual, p, dead_prefix_tokens, has_second_dropout)[0]
+    out = _apply_dropout(x, p, training, dead_prefix_tokens)
+    if has_second_dropout:
+        out = _apply_dropout(out, p, training, dead_prefix_tokens)
+    return out + residual
+
+
+def _dit_cross_block_eager(
+    hidden_states: torch.Tensor,
+    encoder_hidden_states: torch.Tensor,
+    encoder_attention_mask: Optional[torch.Tensor],
+    temb: torch.Tensor,
+    n1_w: torch.Tensor,
+    n1_b: Optional[torch.Tensor],
+    n1_norm_w: Optional[torch.Tensor],
+    n1_norm_b: Optional[torch.Tensor],
+    n1_eps: float,
+    wq: torch.Tensor,
+    bq: Optional[torch.Tensor],
+    wk: torch.Tensor,
+    bk: Optional[torch.Tensor],
+    wv: torch.Tensor,
+    bv: Optional[torch.Tensor],
+    wo: torch.Tensor,
+    bo: Optional[torch.Tensor],
+    n3_w: Optional[torch.Tensor],
+    n3_b: Optional[torch.Tensor],
+    n3_eps: float,
+    ff0_w: torch.Tensor,
+    ff0_b: Optional[torch.Tensor],
+    ff2_w: torch.Tensor,
+    ff2_b: Optional[torch.Tensor],
+    heads: int,
+    head_dim: int,
+    dropout_p: float,
+    has_final_dropout: bool,
+    has_ff_final_dropout: bool,
+    gelu_approx: str,
+    training: bool,
+    dead_prefix_tokens: int,
+) -> torch.Tensor:
+    dim = hidden_states.shape[-1]
+    t_mod = _dit_linear(F.silu(temb), n1_w, n1_b)
+    scale, shift = t_mod.chunk(2, dim=1)
+    norm_h = F.layer_norm(hidden_states, (dim,), n1_norm_w, n1_norm_b, n1_eps) * (1 + scale[:, None]) + shift[:, None]
+
+    b_q, t_q, _ = norm_h.shape
+    b_kv, s_kv, _ = encoder_hidden_states.shape
+    rep_r = b_q // b_kv
+
+    q = _dit_linear(norm_h, wq, bq)
+    if bk is not None and bv is not None and wk.shape == wv.shape:
+        wkv = torch.cat([wk, wv], dim=0)
+        bkv = torch.cat([bk, bv], dim=0)
+        kv = _dit_linear(encoder_hidden_states, wkv, bkv).view(b_kv, s_kv, 2, heads, head_dim)
+        k = kv[:, :, 0].transpose(1, 2)
+        v = kv[:, :, 1].transpose(1, 2)
+    else:
+        k = _dit_linear(encoder_hidden_states, wk, bk).view(b_kv, s_kv, heads, head_dim).transpose(1, 2)
+        v = _dit_linear(encoder_hidden_states, wv, bv).view(b_kv, s_kv, heads, head_dim).transpose(1, 2)
+    if rep_r > 1:
+        q = q.view(rep_r, b_kv, t_q, heads, head_dim).permute(1, 3, 0, 2, 4).reshape(b_kv, heads, rep_r * t_q, head_dim)
+    else:
+        q = q.view(b_q, t_q, heads, head_dim).transpose(1, 2)
+
+    sdpa_mask = encoder_attention_mask[:, None, None, :] if encoder_attention_mask is not None else None
+    ao = F.scaled_dot_product_attention(q, k, v, attn_mask=sdpa_mask, dropout_p=0.0, is_causal=False)
+    if rep_r > 1:
+        ao = ao.view(b_kv, heads, rep_r, t_q, head_dim).permute(2, 0, 3, 1, 4).reshape(b_q, t_q, heads * head_dim)
+    else:
+        ao = ao.transpose(1, 2).reshape(b_q, t_q, heads * head_dim)
+    ao = ao.to(q.dtype)
+    h = _apply_dropout_add(_dit_linear(ao, wo, bo), hidden_states, dropout_p, has_final_dropout, training, dead_prefix_tokens)
+
+    nh2 = F.layer_norm(h, (dim,), n3_w, n3_b, n3_eps)
+    ff = F.gelu(_dit_linear(nh2, ff0_w, ff0_b), approximate=gelu_approx)
+    ff = _apply_dropout(ff, dropout_p, training, dead_prefix_tokens)
+    ff = _dit_linear(ff, ff2_w, ff2_b)
+    if has_ff_final_dropout:
+        return _apply_dropout_add(ff, h, dropout_p, False, training, dead_prefix_tokens)
+    return ff + h
+
+
+def _dit_self_block_eager(
+    hidden_states: torch.Tensor,
+    temb: torch.Tensor,
+    n1_w: torch.Tensor,
+    n1_b: Optional[torch.Tensor],
+    n1_norm_w: Optional[torch.Tensor],
+    n1_norm_b: Optional[torch.Tensor],
+    n1_eps: float,
+    wq: torch.Tensor,
+    bq: Optional[torch.Tensor],
+    wk: torch.Tensor,
+    bk: Optional[torch.Tensor],
+    wv: torch.Tensor,
+    bv: Optional[torch.Tensor],
+    wo: torch.Tensor,
+    bo: Optional[torch.Tensor],
+    n3_w: Optional[torch.Tensor],
+    n3_b: Optional[torch.Tensor],
+    n3_eps: float,
+    ff0_w: torch.Tensor,
+    ff0_b: Optional[torch.Tensor],
+    ff2_w: torch.Tensor,
+    ff2_b: Optional[torch.Tensor],
+    heads: int,
+    head_dim: int,
+    dropout_p: float,
+    has_final_dropout: bool,
+    has_ff_final_dropout: bool,
+    gelu_approx: str,
+    training: bool,
+) -> torch.Tensor:
+    dim = hidden_states.shape[-1]
+    t_mod = _dit_linear(F.silu(temb), n1_w, n1_b)
+    scale, shift = t_mod.chunk(2, dim=1)
+    norm_h = F.layer_norm(hidden_states, (dim,), n1_norm_w, n1_norm_b, n1_eps) * (1 + scale[:, None]) + shift[:, None]
+
+    b_q, t_q, _ = norm_h.shape
+    q = _dit_linear(norm_h, wq, bq).view(b_q, t_q, heads, head_dim).transpose(1, 2)
+    k = _dit_linear(norm_h, wk, bk).view(b_q, t_q, heads, head_dim).transpose(1, 2)
+    v = _dit_linear(norm_h, wv, bv).view(b_q, t_q, heads, head_dim).transpose(1, 2)
+    ao = F.scaled_dot_product_attention(q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False)
+    ao = ao.transpose(1, 2).reshape(b_q, t_q, heads * head_dim).to(q.dtype)
+    ao = F.dropout(_dit_linear(ao, wo, bo), p=dropout_p, training=training)
+    if has_final_dropout:
+        ao = F.dropout(ao, p=dropout_p, training=training)
+    h = ao + hidden_states
+
+    nh2 = F.layer_norm(h, (dim,), n3_w, n3_b, n3_eps)
+    ff = F.gelu(_dit_linear(nh2, ff0_w, ff0_b), approximate=gelu_approx)
+    ff = F.dropout(ff, p=dropout_p, training=training)
+    ff = _dit_linear(ff, ff2_w, ff2_b)
+    if has_ff_final_dropout:
+        ff = F.dropout(ff, p=dropout_p, training=training)
+    return ff + h
+
+
+def _dit_cross_6blocks_eager(
+    hidden_states: torch.Tensor,
+    temb_silu: torch.Tensor,
+    encoder_attention_mask: Optional[torch.Tensor],
+    heads: int,
+    head_dim: int,
+    n1_eps: float,
+    n3_eps: float,
+    dropout_p: float,
+    has_final_dropout: bool,
+    has_ff_final_dropout: bool,
+    gelu_approx: str,
+    training: bool,
+    dead_prefix_tokens: int,
+    vl0: torch.Tensor,
+    vl1: torch.Tensor,
+    vl2: torch.Tensor,
+    vl3: torch.Tensor,
+    vl4: torch.Tensor,
+    vl5: torch.Tensor,
+    *w_flat: torch.Tensor,
+) -> torch.Tensor:
+    vls = (vl0, vl1, vl2, vl3, vl4, vl5)
+    dim = hidden_states.shape[-1]
+    b_q, t_q, _ = hidden_states.shape
+    b_kv, s_kv, _ = vl0.shape
+    rep_r = b_q // b_kv
+    sdpa_mask = encoder_attention_mask[:, None, None, :] if encoder_attention_mask is not None else None
+    t_mods_merged = None
+    if _use_merged_temb():
+        n1_ws = [w_flat[i * 14] for i in range(6)]
+        n1_bs = [w_flat[i * 14 + 1] for i in range(6)]
+        t_mods_merged = _dit_linear(temb_silu, torch.cat(n1_ws, dim=0), torch.cat(n1_bs, dim=0)).view(b_q, 6, 2, dim)
+    h = hidden_states
+    for i in range(6):
+        o = i * 14
+        n1_w, n1_b, wq, bq, wk, bk, wv, bv, wo, bo, ff0_w, ff0_b, ff2_w, ff2_b = w_flat[o : o + 14]
+        if t_mods_merged is not None:
+            scale = t_mods_merged[:, i, 0, :]
+            shift = t_mods_merged[:, i, 1, :]
+        else:
+            t_mod = _dit_linear(temb_silu, n1_w, n1_b)
+            scale, shift = t_mod.chunk(2, dim=1)
+        norm_h = F.layer_norm(h, (dim,), None, None, n1_eps) * (1 + scale[:, None]) + shift[:, None]
+
+        q = _dit_linear(norm_h, wq, bq)
+        wkv = torch.cat([wk, wv], dim=0)
+        bkv = torch.cat([bk, bv], dim=0)
+        kv = _dit_linear(vls[i], wkv, bkv).view(b_kv, s_kv, 2, heads, head_dim)
+        k = kv[:, :, 0].transpose(1, 2)
+        v = kv[:, :, 1].transpose(1, 2)
+        if rep_r > 1:
+            q = q.view(rep_r, b_kv, t_q, heads, head_dim).permute(1, 3, 0, 2, 4).reshape(b_kv, heads, rep_r * t_q, head_dim)
+        else:
+            q = q.view(b_q, t_q, heads, head_dim).transpose(1, 2)
+
+        ao = F.scaled_dot_product_attention(q, k, v, attn_mask=sdpa_mask, dropout_p=0.0, is_causal=False)
+        if rep_r > 1:
+            ao = ao.view(b_kv, heads, rep_r, t_q, head_dim).permute(2, 0, 3, 1, 4).reshape(b_q, t_q, heads * head_dim)
+        else:
+            ao = ao.transpose(1, 2).reshape(b_q, t_q, heads * head_dim)
+        ao = ao.to(q.dtype)
+        h = _apply_dropout_add(_dit_linear(ao, wo, bo), h, dropout_p, has_final_dropout, training, dead_prefix_tokens)
+
+        nh2 = F.layer_norm(h, (dim,), None, None, n3_eps)
+        ff = F.gelu(_dit_linear(nh2, ff0_w, ff0_b), approximate=gelu_approx)
+        ff = _apply_dropout(ff, dropout_p, training, dead_prefix_tokens)
+        ff = _dit_linear(ff, ff2_w, ff2_b)
+        if has_ff_final_dropout:
+            h = _apply_dropout_add(ff, h, dropout_p, False, training, dead_prefix_tokens)
+        else:
+            h = ff + h
+    return h
+
+
+_COMPILED_DIT_CROSS_BLOCK = None
+_COMPILED_DIT_SELF_BLOCK = None
+_COMPILED_DIT_CROSS_6BLOCKS = None
+
+
+def _get_compiled_dit_fns():
+    global _COMPILED_DIT_CROSS_BLOCK, _COMPILED_DIT_SELF_BLOCK, _COMPILED_DIT_CROSS_6BLOCKS
+    if _COMPILED_DIT_CROSS_BLOCK is None:
+        _configure_dit_linear_and_temb()
+        torch._dynamo.config.cache_size_limit = max(64, getattr(torch._dynamo.config, "cache_size_limit", 8))
+        # Preserve exact ATen CUDA dropout RNG parity with eager training (lossless CRN pairing)
+        torch._inductor.config.fallback_random = True
+        _COMPILED_DIT_CROSS_BLOCK = torch.compile(_dit_cross_block_eager)
+        _COMPILED_DIT_SELF_BLOCK = torch.compile(_dit_self_block_eager)
+        _COMPILED_DIT_CROSS_6BLOCKS = torch.compile(_dit_cross_6blocks_eager)
+    return _COMPILED_DIT_CROSS_BLOCK, _COMPILED_DIT_SELF_BLOCK
+
+
+def _get_compiled_dit_chunk6_fn():
+    _get_compiled_dit_fns()
+    return _COMPILED_DIT_CROSS_6BLOCKS
+
+
+class DedupCrossAttnProcessor2_0:
+    """Lossless SDPA processor supporting deduplicated K/V across repeated diffusion steps.
+
+    When cross-attention receives ``hidden_states`` of shape ``(R * B, T_q, D)`` and
+    unrepeated ``encoder_hidden_states`` of shape ``(B, S_kv, D_enc)`` (ordered as
+    ``tensor.repeat(R, 1, 1)``, i.e. ``(R, B, ...)``), K and V projections are computed
+    once on ``(B, S_kv, D_enc)`` and Q is folded to ``(B, H, R * T_q, D_h)`` before SDPA.
+    This is mathematically identical to repeating K/V ``R`` times while cutting K/V GEMM
+    FLOPs and memory traffic by ``R``x.
+    """
+
+    def __call__(
+        self,
+        attn: Attention,
+        hidden_states: torch.Tensor,
+        encoder_hidden_states: Optional[torch.Tensor] = None,
+        attention_mask: Optional[torch.Tensor] = None,
+        temb: Optional[torch.Tensor] = None,
+        *args,
+        **kwargs,
+    ) -> torch.Tensor:
+        residual = hidden_states
+        if attn.spatial_norm is not None:
+            hidden_states = attn.spatial_norm(hidden_states, temb)
+
+        input_ndim = hidden_states.ndim
+        if input_ndim == 4:
+            batch_size_4d, channel, height, width = hidden_states.shape
+            hidden_states = hidden_states.view(batch_size_4d, channel, height * width).transpose(1, 2)
+
+        if attn.group_norm is not None:
+            hidden_states = attn.group_norm(hidden_states.transpose(1, 2)).transpose(1, 2)
+
+        b_q, t_q, _ = hidden_states.shape
+        is_cross = encoder_hidden_states is not None
+        if not is_cross:
+            encoder_hidden_states = hidden_states
+        elif attn.norm_cross:
+            encoder_hidden_states = attn.norm_encoder_hidden_states(encoder_hidden_states)
+
+        b_kv, s_kv, _ = encoder_hidden_states.shape
+        repeat_r = b_q // b_kv if (is_cross and b_q != b_kv and b_q % b_kv == 0) else 1
+
+        query = attn.to_q(hidden_states)
+        key = attn.to_k(encoder_hidden_states)
+        value = attn.to_v(encoder_hidden_states)
+
+        inner_dim = key.shape[-1]
+        head_dim = inner_dim // attn.heads
+
+        if repeat_r > 1:
+            query = (
+                query.view(repeat_r, b_kv, t_q, attn.heads, head_dim)
+                .permute(1, 3, 0, 2, 4)
+                .reshape(b_kv, attn.heads, repeat_r * t_q, head_dim)
+            )
+        else:
+            query = query.view(b_q, t_q, attn.heads, head_dim).transpose(1, 2)
+
+        key = key.view(b_kv, s_kv, attn.heads, head_dim).transpose(1, 2)
+        value = value.view(b_kv, s_kv, attn.heads, head_dim).transpose(1, 2)
+
+        if attn.norm_q is not None:
+            query = attn.norm_q(query)
+        if attn.norm_k is not None:
+            key = attn.norm_k(key)
+
+        sdpa_mask = None
+        if attention_mask is not None:
+            if attention_mask.ndim == 2 and attention_mask.shape[0] == b_kv and attention_mask.shape[1] == s_kv:
+                sdpa_mask = attention_mask[:, None, None, :]
+            elif attention_mask.ndim == 4:
+                sdpa_mask = attention_mask
+            else:
+                prepared = attn.prepare_attention_mask(attention_mask, s_kv, b_kv)
+                sdpa_mask = prepared.view(b_kv, attn.heads, -1, prepared.shape[-1])
+
+        hidden_states = F.scaled_dot_product_attention(
+            query, key, value, attn_mask=sdpa_mask, dropout_p=0.0, is_causal=False
+        )
+
+        if repeat_r > 1:
+            hidden_states = (
+                hidden_states.view(b_kv, attn.heads, repeat_r, t_q, head_dim)
+                .permute(2, 0, 3, 1, 4)
+                .reshape(b_q, t_q, attn.heads * head_dim)
+            )
+        else:
+            hidden_states = hidden_states.transpose(1, 2).reshape(b_q, t_q, attn.heads * head_dim)
+
+        hidden_states = hidden_states.to(query.dtype)
+        hidden_states = attn.to_out[0](hidden_states)
+        hidden_states = attn.to_out[1](hidden_states)
+
+        if input_ndim == 4:
+            hidden_states = hidden_states.transpose(-1, -2).reshape(batch_size_4d, channel, height, width)
+
+        if attn.residual_connection:
+            hidden_states = hidden_states + residual
+
+        hidden_states = hidden_states / attn.rescale_output_factor
+        return hidden_states
 
 
 class TimestepEncoder(nn.Module):
@@ -283,6 +1235,218 @@ class DiT(ModelMixin, ConfigMixin):
             sum(p.numel() for p in self.parameters() if p.requires_grad),
         )
 
+        self._opt_dit_chunk_compile = os.environ.get("OPT_DIT_CHUNK_COMPILE", "0") == "1"
+        self._opt_dit_cudagraph = os.environ.get("OPT_DIT_CUDAGRAPH", "0") == "1"
+        self._dit_cg_runner = None
+        self._dit_chunk6_spec = None
+        if os.environ.get("OPT_DIT_DEDUP_KV", "0") == "1":
+            dedup_proc = DedupCrossAttnProcessor2_0()
+            for blk in self.transformer_blocks:
+                blk.attn1.set_processor(dedup_proc)
+        if os.environ.get("OPT_DIT_COMPILE", "0") == "1":
+            self._install_compiled_dit_blocks()
+        if self._opt_dit_cudagraph:
+            from starVLA.model.modules.cudagraph_runner import StaticModuleCUDAGraph
+            self._dit_cg_runner = StaticModuleCUDAGraph(max_entries=8, warmup_calls=0)
+
+    def _install_compiled_dit_blocks(self):
+        """Install shared single-graph torch.compile paths for DiT cross- and self-attention blocks."""
+        compiled_cross, compiled_self = _get_compiled_dit_fns()
+        for blk in self.transformer_blocks:
+            if getattr(blk, "_starvla_compiled", False):
+                continue
+            attn = blk.attn1
+            if (
+                blk.norm_type != "ada_norm"
+                or blk.pos_embed is not None
+                or attn.norm_cross is not None
+                or attn.norm_q is not None
+                or attn.norm_k is not None
+                or attn.spatial_norm is not None
+                or attn.group_norm is not None
+                or attn.residual_connection
+                or attn.rescale_output_factor != 1.0
+                or not isinstance(blk.ff.net[0], DiffusersGELU)
+            ):
+                continue
+
+            blk._starvla_orig_forward = blk.forward
+            heads = int(attn.heads)
+            head_dim = int(blk.attention_head_dim)
+            dropout_p = float(blk.dropout)
+            has_final_dropout = blk.final_dropout is not None
+            has_ff_final_dropout = len(blk.ff.net) >= 4
+            gelu_approx = str(blk.ff.net[0].approximate)
+            n1_eps = float(blk.norm1.norm.eps)
+            n3_eps = float(blk.norm3.eps)
+
+            def _make_blk_fwd(_h, _hd, _dp, _hfd, _hfffd, _ga, _n1e, _n3e):
+                def _fwd(
+                    self_b,
+                    hidden_states,
+                    attention_mask=None,
+                    encoder_hidden_states=None,
+                    encoder_attention_mask=None,
+                    temb=None,
+                    dead_prefix_tokens: int = 0,
+                ):
+                    if (
+                        hidden_states.device.type != "cuda"
+                        or hidden_states.ndim != 3
+                        or temb is None
+                        or attention_mask is not None
+                    ):
+                        return self_b._starvla_orig_forward(
+                            hidden_states,
+                            attention_mask=attention_mask,
+                            encoder_hidden_states=encoder_hidden_states,
+                            encoder_attention_mask=encoder_attention_mask,
+                            temb=temb,
+                        )
+                    a = self_b.attn1
+                    if encoder_hidden_states is None:
+                        return compiled_self(
+                            hidden_states,
+                            temb,
+                            self_b.norm1.linear.weight,
+                            self_b.norm1.linear.bias,
+                            self_b.norm1.norm.weight,
+                            self_b.norm1.norm.bias,
+                            _n1e,
+                            a.to_q.weight,
+                            a.to_q.bias,
+                            a.to_k.weight,
+                            a.to_k.bias,
+                            a.to_v.weight,
+                            a.to_v.bias,
+                            a.to_out[0].weight,
+                            a.to_out[0].bias,
+                            self_b.norm3.weight,
+                            self_b.norm3.bias,
+                            _n3e,
+                            self_b.ff.net[0].proj.weight,
+                            self_b.ff.net[0].proj.bias,
+                            self_b.ff.net[2].weight,
+                            self_b.ff.net[2].bias,
+                            _h,
+                            _hd,
+                            _dp,
+                            _hfd,
+                            _hfffd,
+                            _ga,
+                            self_b.training,
+                        )
+                    if (
+                        hidden_states.shape[0] % encoder_hidden_states.shape[0] != 0
+                        or (
+                            encoder_attention_mask is not None
+                            and (
+                                encoder_attention_mask.ndim != 2
+                                or encoder_attention_mask.shape[0] != encoder_hidden_states.shape[0]
+                                or encoder_attention_mask.shape[1] != encoder_hidden_states.shape[1]
+                            )
+                        )
+                    ):
+                        return self_b._starvla_orig_forward(
+                            hidden_states,
+                            attention_mask=attention_mask,
+                            encoder_hidden_states=encoder_hidden_states,
+                            encoder_attention_mask=encoder_attention_mask,
+                            temb=temb,
+                        )
+                    return compiled_cross(
+                        hidden_states,
+                        encoder_hidden_states,
+                        encoder_attention_mask,
+                        temb,
+                        self_b.norm1.linear.weight,
+                        self_b.norm1.linear.bias,
+                        self_b.norm1.norm.weight,
+                        self_b.norm1.norm.bias,
+                        _n1e,
+                        a.to_q.weight,
+                        a.to_q.bias,
+                        a.to_k.weight,
+                        a.to_k.bias,
+                        a.to_v.weight,
+                        a.to_v.bias,
+                        a.to_out[0].weight,
+                        a.to_out[0].bias,
+                        self_b.norm3.weight,
+                        self_b.norm3.bias,
+                        _n3e,
+                        self_b.ff.net[0].proj.weight,
+                        self_b.ff.net[0].proj.bias,
+                        self_b.ff.net[2].weight,
+                        self_b.ff.net[2].bias,
+                        _h,
+                        _hd,
+                        _dp,
+                        _hfd,
+                        _hfffd,
+                        _ga,
+                        self_b.training,
+                        dead_prefix_tokens,
+                    )
+
+                return _fwd
+
+            blk.forward = types.MethodType(
+                _make_blk_fwd(heads, head_dim, dropout_p, has_final_dropout, has_ff_final_dropout, gelu_approx, n1_eps, n3_eps),
+                blk,
+            )
+            blk._starvla_compiled = True
+
+        # Optional 6-block chunked compile metadata (pure cross-attn ada_norm without affine norms)
+        self._opt_dit_chunk_compile = os.environ.get("OPT_DIT_CHUNK_COMPILE", "0") == "1"
+        self._dit_chunk6_spec = None
+        if (
+            self._opt_dit_chunk_compile
+            and os.environ.get("OPT_DIT_COMPILE", "0") == "1"
+            and not self._interleave_self_attention
+            and not self.config.use_alternate_vl_dit
+            and len(self.transformer_blocks) >= 6
+            and all(getattr(b, "_starvla_compiled", False) for b in self.transformer_blocks)
+        ):
+            specs = set()
+            ok_chunk6 = True
+            for b in self.transformer_blocks:
+                a = b.attn1
+                if (
+                    b.norm1.norm.weight is not None
+                    or b.norm1.norm.bias is not None
+                    or b.norm3.weight is not None
+                    or b.norm3.bias is not None
+                    or b.norm1.linear.bias is None
+                    or a.to_q.bias is None
+                    or a.to_k.bias is None
+                    or a.to_v.bias is None
+                    or a.to_out[0].bias is None
+                    or b.ff.net[0].proj.bias is None
+                    or b.ff.net[2].bias is None
+                    or a.to_k.weight.shape != a.to_v.weight.shape
+                ):
+                    ok_chunk6 = False
+                    break
+                act_mod = b.ff.net[0]
+                g_approx = getattr(act_mod, "approximate", "tanh")
+                dp = float(a.to_out[1].p)
+                hfd = b.final_dropout is not None
+                hfffd = len(b.ff.net) == 4
+                spec = (
+                    int(a.heads),
+                    int(a.inner_dim // a.heads),
+                    float(b.norm1.norm.eps),
+                    float(b.norm3.eps),
+                    dp,
+                    hfd,
+                    hfffd,
+                    g_approx,
+                )
+                specs.add(spec)
+            if ok_chunk6 and len(specs) == 1:
+                self._dit_chunk6_spec = next(iter(specs))
+
     def forward(
         self,
         hidden_states: torch.Tensor,  # Shape: (B, T, D)
@@ -292,6 +1456,135 @@ class DiT(ModelMixin, ConfigMixin):
         encoder_attention_mask=None,
         return_pre_output: bool = False,
         image_mask: Optional[torch.Tensor] = None,
+        dead_prefix_tokens: int = 0,
+    ):
+        if (
+            self._dit_cg_runner is not None
+            and self.training
+            and torch.is_grad_enabled()
+            and not return_all_hidden_states
+            and not self.config.use_alternate_vl_dit
+            and hidden_states.device.type == "cuda"
+            and timestep is not None
+            and (dead_prefix_tokens == 0 or _use_fast_sliced_dropout())
+        ):
+            is_lw = isinstance(encoder_hidden_states, (list, tuple))
+            has_mask = encoder_attention_mask is not None
+            dyn = [hidden_states, timestep]
+            if has_mask:
+                dyn.append(encoder_attention_mask)
+            if is_lw:
+                n_enc = len(encoder_hidden_states)
+                dyn.extend(encoder_hidden_states)
+            else:
+                n_enc = 1
+                dyn.append(encoder_hidden_states)
+
+            dev = hidden_states.device
+            dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()
+            key = (
+                tuple(hidden_states.shape),
+                hidden_states.dtype,
+                tuple(timestep.shape),
+                timestep.dtype,
+                is_lw,
+                n_enc,
+                tuple(dyn[-1].shape),
+                dyn[-1].dtype,
+                has_mask,
+                tuple(encoder_attention_mask.shape) if has_mask else None,
+                encoder_attention_mask.dtype if has_mask else None,
+                bool(return_pre_output),
+                int(dead_prefix_tokens),
+                dev_idx,
+            )
+            params = getattr(self, "_starvla_cached_cg_params", None)
+            if params is None:
+                params = tuple(p for p in self.parameters() if p.requires_grad)
+                self._starvla_cached_cg_params = params
+
+            def _run_body(*d_args):
+                h_a = d_args[0]
+                t_a = d_args[1]
+                off = 2
+                m_a = d_args[off] if has_mask else None
+                if has_mask:
+                    off += 1
+                enc_a = list(d_args[off:]) if is_lw else d_args[off]
+                return self._forward_impl(
+                    hidden_states=h_a,
+                    encoder_hidden_states=enc_a,
+                    timestep=t_a,
+                    return_all_hidden_states=False,
+                    encoder_attention_mask=m_a,
+                    return_pre_output=return_pre_output,
+                    image_mask=None,
+                    dead_prefix_tokens=dead_prefix_tokens,
+                )
+
+            if dead_prefix_tokens > 0:
+                cap_state = [None, None]  # lazily allocated [rng_buf, rng_pin] only during capture
+
+                def _cap_enter():
+                    global _ACTIVE_CG_DROPOUT_CTX
+                    if cap_state[0] is None:
+                        cap_state[0] = torch.zeros((3,), device=dev, dtype=torch.int64)
+                        cap_state[1] = torch.zeros((3,), dtype=torch.int64, pin_memory=True)
+                    prev = _ACTIVE_CG_DROPOUT_CTX
+                    _ACTIVE_CG_DROPOUT_CTX = [cap_state[0], 0, 0]
+                    return prev
+
+                def _cap_exit(prev):
+                    global _ACTIVE_CG_DROPOUT_CTX
+                    cur = _ACTIVE_CG_DROPOUT_CTX
+                    _ACTIVE_CG_DROPOUT_CTX = prev
+                    return (cap_state[0], cap_state[1], int(cur[2]), dev_idx)
+
+                def _pre_replay(meta):
+                    rb, rp, adv_bytes, d_idx = meta
+                    if adv_bytes > 0:
+                        gen = torch.cuda.default_generators[d_idx]
+                        seed = gen.initial_seed()
+                        offset = gen.get_offset()
+                        gen.set_offset(offset + adv_bytes)
+                        rp[0] = seed & 0xFFFFFFFF
+                        rp[1] = (seed >> 32) & 0xFFFFFFFF
+                        rp[2] = offset >> 2
+                        rb.copy_(rp, non_blocking=True)
+
+                return self._dit_cg_runner.run(
+                    key,
+                    _run_body,
+                    dyn,
+                    params,
+                    pre_replay_fn=_pre_replay,
+                    capture_enter_fn=_cap_enter,
+                    capture_exit_fn=_cap_exit,
+                )
+            else:
+                return self._dit_cg_runner.run(key, _run_body, dyn, params)
+
+        return self._forward_impl(
+            hidden_states=hidden_states,
+            encoder_hidden_states=encoder_hidden_states,
+            timestep=timestep,
+            return_all_hidden_states=return_all_hidden_states,
+            encoder_attention_mask=encoder_attention_mask,
+            return_pre_output=return_pre_output,
+            image_mask=image_mask,
+            dead_prefix_tokens=dead_prefix_tokens,
+        )
+
+    def _forward_impl(
+        self,
+        hidden_states: torch.Tensor,  # Shape: (B, T, D)
+        encoder_hidden_states: torch.Tensor,  # Shape: (B, S, D) or list of layer-wise tensors
+        timestep: Optional[torch.LongTensor] = None,
+        return_all_hidden_states: bool = False,
+        encoder_attention_mask=None,
+        return_pre_output: bool = False,
+        image_mask: Optional[torch.Tensor] = None,
+        dead_prefix_tokens: int = 0,
     ):
         # GR00T N1.7 alternates image and non-image conditioning across DiT cross-attention blocks.
         if self.config.use_alternate_vl_dit:
@@ -306,17 +1599,90 @@ class DiT(ModelMixin, ConfigMixin):
 
         # Process through transformer blocks - single pass through the blocks
         hidden_states = hidden_states.contiguous()
-        is_layerwise_encoder = isinstance(encoder_hidden_states, (list, tuple))
-        encoder_hidden_states = (
-            [state.contiguous() for state in encoder_hidden_states]
-            if is_layerwise_encoder
-            else encoder_hidden_states.contiguous()
-        )
+        if isinstance(encoder_hidden_states, torch.Tensor) and encoder_hidden_states.ndim == 4:
+            encoder_hidden_states = list(encoder_hidden_states.contiguous().unbind(0))
+            is_layerwise_encoder = True
+        else:
+            is_layerwise_encoder = isinstance(encoder_hidden_states, (list, tuple))
+            encoder_hidden_states = (
+                [state.contiguous() for state in encoder_hidden_states]
+                if is_layerwise_encoder
+                else encoder_hidden_states.contiguous()
+            )
 
         all_hidden_states = [hidden_states]
 
+        start_idx = 0
+        if (
+            getattr(self, "_dit_chunk6_spec", None) is not None
+            and not return_all_hidden_states
+            and hidden_states.device.type == "cuda"
+        ):
+            block_enc_mask = encoder_attention_mask if self.config.use_encoder_attention_mask else None
+            ref_enc = encoder_hidden_states[0] if is_layerwise_encoder else encoder_hidden_states
+            b_kv, s_kv, _ = ref_enc.shape
+            mask_ok = block_enc_mask is None or (
+                block_enc_mask.ndim == 2 and block_enc_mask.shape[0] == b_kv and block_enc_mask.shape[1] == s_kv
+            )
+            if mask_ok and hidden_states.shape[0] % b_kv == 0:
+                compiled_chunk6 = _get_compiled_dit_chunk6_fn()
+                temb_silu = F.silu(temb)
+                heads, head_dim, n1_eps, n3_eps, dp, hfd, hfffd, g_approx = self._dit_chunk6_spec
+                n_full = (len(self.transformer_blocks) // 6) * 6
+                for c in range(0, n_full, 6):
+                    vls = (
+                        encoder_hidden_states[c : c + 6]
+                        if is_layerwise_encoder
+                        else (encoder_hidden_states,) * 6
+                    )
+                    ws = []
+                    for blk in self.transformer_blocks[c : c + 6]:
+                        a = blk.attn1
+                        ws.extend(
+                            (
+                                blk.norm1.linear.weight,
+                                blk.norm1.linear.bias,
+                                a.to_q.weight,
+                                a.to_q.bias,
+                                a.to_k.weight,
+                                a.to_k.bias,
+                                a.to_v.weight,
+                                a.to_v.bias,
+                                a.to_out[0].weight,
+                                a.to_out[0].bias,
+                                blk.ff.net[0].proj.weight,
+                                blk.ff.net[0].proj.bias,
+                                blk.ff.net[2].weight,
+                                blk.ff.net[2].bias,
+                            )
+                        )
+                    hidden_states = compiled_chunk6(
+                        hidden_states,
+                        temb_silu,
+                        block_enc_mask,
+                        heads,
+                        head_dim,
+                        n1_eps,
+                        n3_eps,
+                        dp,
+                        hfd,
+                        hfffd,
+                        g_approx,
+                        self.training,
+                        dead_prefix_tokens,
+                        vls[0],
+                        vls[1],
+                        vls[2],
+                        vls[3],
+                        vls[4],
+                        vls[5],
+                        *ws,
+                    )
+                start_idx = n_full
+
         # Process through transformer blocks
-        for idx, block in enumerate(self.transformer_blocks):
+        for idx in range(start_idx, len(self.transformer_blocks)):
+            block = self.transformer_blocks[idx]
             if idx % 2 == 1 and self._interleave_self_attention:
                 hidden_states = block(
                     hidden_states,
@@ -338,13 +1704,23 @@ class DiT(ModelMixin, ConfigMixin):
                         if idx % (2 * self.config.attend_text_every_n_blocks) == 0
                         else image_attention_mask
                     )
-                hidden_states = block(
-                    hidden_states,
-                    attention_mask=None,
-                    encoder_hidden_states=block_encoder_hidden_states,
-                    encoder_attention_mask=block_encoder_attention_mask,
-                    temb=temb,
-                )
+                if dead_prefix_tokens > 0 and getattr(block, "_starvla_compiled", False):
+                    hidden_states = block(
+                        hidden_states,
+                        attention_mask=None,
+                        encoder_hidden_states=block_encoder_hidden_states,
+                        encoder_attention_mask=block_encoder_attention_mask,
+                        temb=temb,
+                        dead_prefix_tokens=dead_prefix_tokens,
+                    )
+                else:
+                    hidden_states = block(
+                        hidden_states,
+                        attention_mask=None,
+                        encoder_hidden_states=block_encoder_hidden_states,
+                        encoder_attention_mask=block_encoder_attention_mask,
+                        temb=temb,
+                    )
             all_hidden_states.append(hidden_states)
 
         if return_pre_output:

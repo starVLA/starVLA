@@ -3,6 +3,7 @@
 # Modification: [rm and add some connect adapter to match with starVLA, e.g., "rm "].
 
 
+import os
 from dataclasses import dataclass, field
 
 import torch
@@ -277,6 +278,11 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
         self.beta_dist = Beta(action_config.noise_beta_alpha, action_config.noise_beta_beta)
         self.num_timestep_buckets = action_config.num_timestep_buckets
         self.config = action_config
+        self._opt_skip_dead_tokens = (
+            os.environ.get("OPT_DIT_SKIP_DEAD_TOKENS", "0") == "1"
+            and not getattr(self.model, "_interleave_self_attention", True)
+            and all(getattr(blk, "pos_embed", None) is None for blk in self.model.transformer_blocks)
+        )
 
     def sample_time(self, batch_size, device, dtype):
         sample = self.beta_dist.sample([batch_size]).to(device, dtype=dtype)
@@ -299,7 +305,7 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
         """
         device = actions.device
         num_layers = len(vl_embs_list)
-        B, L, D = vl_embs_list[0].shape
+        B = actions.shape[0]
         # Embed noised action trajectory.
         noise = torch.randn(actions.shape, device=actions.device, dtype=actions.dtype)
         t = self.sample_time(actions.shape[0], device=actions.device, dtype=actions.dtype)
@@ -322,12 +328,24 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
             action_features = action_features + pos_embs
 
         # state and action embedding along sequence dimension.
-        future_tokens = self.future_tokens.weight.unsqueeze(0).expand(B, -1, -1)
-        sa_embs = (
-            torch.cat((state_features, future_tokens, action_features), dim=1)
-            if state_features is not None
-            else torch.cat((future_tokens, action_features), dim=1)
-        )
+        dead_prefix_tokens = 0
+        if self._opt_skip_dead_tokens:
+            # All DiT blocks are pure cross-attention with no inter-token interaction and only
+            # the last action_horizon tokens are decoded into the loss; preserve exact zero-grad
+            # graph linkage for future_tokens (and state_features if present) and pass
+            # dead_prefix_tokens so DiT dropout reproduces the exact full-sequence masks & RNG.
+            dead_prefix_tokens = self.future_tokens.num_embeddings
+            sa_embs = action_features + 0.0 * self.future_tokens.weight.sum()
+            if state_features is not None:
+                dead_prefix_tokens += state_features.shape[1]
+                sa_embs = sa_embs + 0.0 * state_features.sum()
+        else:
+            future_tokens = self.future_tokens.weight.unsqueeze(0).expand(B, -1, -1)
+            sa_embs = (
+                torch.cat((state_features, future_tokens, action_features), dim=1)
+                if state_features is not None
+                else torch.cat((future_tokens, action_features), dim=1)
+            )
 
         # Layer-wise DiT forward. DiT handles cross/self-attention interleaving.
         model_output = self.model(
@@ -336,6 +354,7 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
             timestep=t_discretized,
             encoder_attention_mask=encoder_attention_mask,
             return_pre_output=True,
+            dead_prefix_tokens=dead_prefix_tokens,
         )
 
         # Decode only the action-token positions.
@@ -384,12 +403,15 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
                 pos_embs = self.position_embedding(pos_ids).unsqueeze(0)
                 action_features = action_features + pos_embs
 
-            future_tokens = self.future_tokens.weight.unsqueeze(0).expand(batch_size, -1, -1)
-            sa_embs = (
-                torch.cat((state_features, future_tokens, action_features), dim=1)
-                if state_features is not None
-                else torch.cat((future_tokens, action_features), dim=1)
-            )
+            if self._opt_skip_dead_tokens:
+                sa_embs = action_features
+            else:
+                future_tokens = self.future_tokens.weight.unsqueeze(0).expand(batch_size, -1, -1)
+                sa_embs = (
+                    torch.cat((state_features, future_tokens, action_features), dim=1)
+                    if state_features is not None
+                    else torch.cat((future_tokens, action_features), dim=1)
+                )
 
             # Layer-wise DiT forward. DiT handles cross/self-attention interleaving.
             model_output = self.model(
