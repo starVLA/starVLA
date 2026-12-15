@@ -41,13 +41,109 @@ Parameter breakdown (Qwen3-VL-4B + action_dit_hidden_dim=1024)
   TOTAL                     5,071,087,137  100.0%
 ═══════════════════════════════════════════════════════════════
 """
+import os
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from PIL import Image
+
+
+try:
+    import triton
+    import triton.language as tl
+
+    _HAS_TRITON_PROJ = True
+except Exception:
+    _HAS_TRITON_PROJ = False
+
+if _HAS_TRITON_PROJ:
+
+    @triton.jit
+    def _stack_fp32_to_bf16_kernel(ptrs_ptr, out_ptr, n_elems_per_t, BLOCK: tl.constexpr):
+        t_idx = tl.program_id(1)
+        blk_idx = tl.program_id(0)
+        offs = blk_idx * BLOCK + tl.arange(0, BLOCK)
+        mask = offs < n_elems_per_t
+        src_addr = tl.load(ptrs_ptr + t_idx)
+        src_ptr = src_addr.to(tl.pointer_type(tl.float32))
+        vals = tl.load(src_ptr + offs, mask=mask, other=0.0)
+        tl.store(out_ptr + t_idx * n_elems_per_t + offs, vals.to(tl.bfloat16), mask=mask)
+
+
+class _TritonStackCastFP32ToBF16Fn(torch.autograd.Function):
+    """Fused pointer-array stack + FP32->BF16 cast eliminating the intermediate FP32 stacked weight buffer."""
+
+    @staticmethod
+    def forward(ctx, ptrs_gpu: torch.Tensor, *weights: torch.Tensor) -> torch.Tensor:
+        n_layers = len(weights)
+        w0 = weights[0]
+        n_el = w0.numel()
+        out = torch.empty((n_layers, *w0.shape), device=w0.device, dtype=torch.bfloat16)
+        BLOCK = 2048
+        grid = ((n_el + BLOCK - 1) // BLOCK, n_layers)
+        _stack_fp32_to_bf16_kernel[grid](ptrs_gpu, out, n_el, BLOCK=BLOCK, num_warps=8)
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out_bf16: torch.Tensor):
+        # Single contiguous BF16->FP32 cast + zero-copy unbind views handed straight to AccumulateGrad
+        return (None, *grad_out_bf16.to(torch.float32).unbind(0))
+
+
+def _batched_project_layers_eager(
+    x_all: torch.Tensor,
+    ln_w: torch.Tensor,
+    ln_b: torch.Tensor,
+    lin_w: torch.Tensor,
+    lin_b: torch.Tensor,
+    eps: float,
+) -> torch.Tensor:
+    dim = x_all.shape[-1]
+    x_norm = F.layer_norm(x_all.float(), (dim,), eps=eps)
+    x_norm = (x_norm * ln_w.unsqueeze(1) + ln_b.unsqueeze(1)).to(x_all.dtype)
+    w_cast = lin_w.to(x_all.dtype)
+    b_cast = lin_b.to(x_all.dtype)
+    return torch.bmm(x_norm, w_cast.transpose(1, 2)) + b_cast.unsqueeze(1)
+
+
+def _batched_project_layers_v2_eager(
+    x_all: torch.Tensor,
+    ln_w: torch.Tensor,
+    ln_b: torch.Tensor,
+    lin_w_bf16: torch.Tensor,
+    lin_b: torch.Tensor,
+    eps: float,
+) -> torch.Tensor:
+    dim = x_all.shape[-1]
+    x_norm = F.layer_norm(x_all.float(), (dim,), eps=eps)
+    x_norm = (x_norm * ln_w.unsqueeze(1) + ln_b.unsqueeze(1)).to(x_all.dtype)
+    w_cast = lin_w_bf16 if lin_w_bf16.dtype == x_all.dtype else lin_w_bf16.to(x_all.dtype)
+    b_cast = lin_b.to(x_all.dtype)
+    return torch.bmm(x_norm, w_cast.transpose(1, 2)) + b_cast.unsqueeze(1)
+
+
+_COMPILED_BATCHED_PROJECTORS = None
+_COMPILED_BATCHED_PROJECTORS_V2 = None
+
+
+def _get_compiled_batched_projectors():
+    global _COMPILED_BATCHED_PROJECTORS
+    if _COMPILED_BATCHED_PROJECTORS is None:
+        torch._dynamo.config.cache_size_limit = max(64, getattr(torch._dynamo.config, "cache_size_limit", 8))
+        _COMPILED_BATCHED_PROJECTORS = torch.compile(_batched_project_layers_eager)
+    return _COMPILED_BATCHED_PROJECTORS
+
+
+def _get_compiled_batched_projectors_v2():
+    global _COMPILED_BATCHED_PROJECTORS_V2
+    if _COMPILED_BATCHED_PROJECTORS_V2 is None:
+        torch._dynamo.config.cache_size_limit = max(64, getattr(torch._dynamo.config, "cache_size_limit", 8))
+        _COMPILED_BATCHED_PROJECTORS_V2 = torch.compile(_batched_project_layers_v2_eager)
+    return _COMPILED_BATCHED_PROJECTORS_V2
 
 from deployment.model_server.tools.image_tools import to_pil_preserve
 from starVLA.model.framework.base_framework import baseframework
@@ -59,6 +155,7 @@ from starVLA.training.trainer_utils.trainer_tools import resize_images
 
 # HuggingFace Default / LLaMa-2 IGNORE_INDEX (for labels)
 IGNORE_INDEX = -100
+_STATE_BINS_256 = np.linspace(-1, 1, 256 + 1)[:-1]
 
 ####################################################
 # ⚠️ Warning: This framework has been restructured and is NOT compatible with checkpoints created before 2025-10-20.
@@ -243,14 +340,91 @@ class Qwen_PI_v3(baseframework):
         # are normalised upstream by `share_tools.apply_config_compat`, so we
         # only ever read `action_horizon` here.
         self.action_horizon = int(self.config.framework.action_model.action_horizon)
+        self._opt_fast_projectors = (
+            os.environ.get("OPT_FAST_PROJECTORS", "0") == "1"
+            and llm_hidden_size != self.action_dit_hidden_dim
+            and len(self.project_layers) > 1
+        )
+        self._opt_fast_projectors_v2 = (
+            os.environ.get("OPT_FAST_PROJECTORS_V2", "0") == "1"
+            and llm_hidden_size != self.action_dit_hidden_dim
+            and len(self.project_layers) > 1
+        )
+        if self._opt_fast_projectors_v2 and hasattr(self.qwen_vl_interface, "_want_stacked_hs"):
+            self.qwen_vl_interface._want_stacked_hs = True
+        self._lin_w_ptrs_cache = None
+        self._staged_instructions = None
+        self._opt_fast_qwen_inputs = os.environ.get("OPT_FAST_QWEN_INPUTS", "0") == "1"
+        self._act_pin_bufs = None
+        self._act_pin_slot = 0
 
-    def _project_vl_hidden_for_action(self, vl_embs_list: List[torch.Tensor]) -> List[torch.Tensor]:
+    def prepare_batch_cpu(self, examples: List[dict]) -> None:
+        """Pure-CPU background prefetch staging for images, discretized state, and tokenization."""
+        if not examples or not hasattr(self.qwen_vl_interface, "stage_qwenvl_cpu_inputs"):
+            return
+        batch_images = [example["image"] for example in examples]
+        instructions = [example["lang"] for example in examples]
+        state = [example["state"] for example in examples] if "state" in examples[0] else None
+        if state is not None:
+            instructions = self.add_discretized_state_to_instruction(instructions, state)
+        if self.qwen_vl_interface.stage_qwenvl_cpu_inputs(batch_images, instructions):
+            self._staged_instructions = (id(examples), instructions)
+
+    def _project_vl_hidden_for_action(self, vl_embs_list):
         """Project layer-wise VL hidden states to the hidden space expected by Action DiT."""
-        if len(vl_embs_list) != len(self.project_layers):
+        is_stacked = isinstance(vl_embs_list, torch.Tensor) and vl_embs_list.ndim == 4
+        n_layers = vl_embs_list.shape[0] if is_stacked else len(vl_embs_list)
+        if n_layers != len(self.project_layers):
             raise ValueError(
-                f"Layer number mismatch: got {len(vl_embs_list)} VL layers, "
+                f"Layer number mismatch: got {n_layers} VL layers, "
                 f"but project_layers has {len(self.project_layers)} layers."
             )
+        ref_t = vl_embs_list if is_stacked else vl_embs_list[0]
+        if self._opt_fast_projectors_v2 and ref_t.device.type == "cuda":
+            if is_stacked:
+                _, bsz, seq_len, dim = vl_embs_list.shape
+                x_all = vl_embs_list.reshape(n_layers, bsz * seq_len, dim)
+            else:
+                bsz, seq_len, dim = vl_embs_list[0].shape
+                x_all = torch.stack(vl_embs_list, dim=0).reshape(n_layers, bsz * seq_len, dim)
+            ln_w = torch.stack([p[0].weight for p in self.project_layers], dim=0)
+            ln_b = torch.stack([p[0].bias for p in self.project_layers], dim=0)
+            lin_b = torch.stack([p[1].bias for p in self.project_layers], dim=0)
+            eps = float(self.project_layers[0][0].eps)
+            lin_ws = [p[1].weight for p in self.project_layers]
+            if (
+                _HAS_TRITON_PROJ
+                and x_all.dtype == torch.bfloat16
+                and lin_ws[0].dtype == torch.float32
+                and all(w.is_contiguous() for w in lin_ws)
+            ):
+                ptr_key = (ref_t.device, tuple(w.data_ptr() for w in lin_ws))
+                if self._lin_w_ptrs_cache is None or self._lin_w_ptrs_cache[0] != ptr_key:
+                    ptrs_gpu = torch.tensor(ptr_key[1], device=ref_t.device, dtype=torch.int64)
+                    self._lin_w_ptrs_cache = (ptr_key, ptrs_gpu)
+                lin_w_bf16 = _TritonStackCastFP32ToBF16Fn.apply(self._lin_w_ptrs_cache[1], *lin_ws)
+                out = _get_compiled_batched_projectors_v2()(x_all, ln_w, ln_b, lin_w_bf16, lin_b, eps)
+            else:
+                lin_w = torch.stack(lin_ws, dim=0)
+                out = _get_compiled_batched_projectors()(x_all, ln_w, ln_b, lin_w, lin_b, eps)
+            # Return contiguous 4D (L, B, S, D) directly so DiT CUDAGraph performs 1 copy instead of 36.
+            return out.view(n_layers, bsz, seq_len, -1)
+        if self._opt_fast_projectors and ref_t.device.type == "cuda":
+            if is_stacked:
+                _, bsz, seq_len, dim = vl_embs_list.shape
+                x_all = vl_embs_list.reshape(n_layers, bsz * seq_len, dim)
+            else:
+                bsz, seq_len, dim = vl_embs_list[0].shape
+                x_all = torch.stack(vl_embs_list, dim=0).reshape(n_layers, bsz * seq_len, dim)
+            ln_w = torch.stack([p[0].weight for p in self.project_layers], dim=0)
+            ln_b = torch.stack([p[0].bias for p in self.project_layers], dim=0)
+            lin_w = torch.stack([p[1].weight for p in self.project_layers], dim=0)
+            lin_b = torch.stack([p[1].bias for p in self.project_layers], dim=0)
+            eps = float(self.project_layers[0][0].eps)
+            out = _get_compiled_batched_projectors()(x_all, ln_w, ln_b, lin_w, lin_b, eps)
+            return list(out.view(n_layers, bsz, seq_len, -1).unbind(0))
+        if is_stacked:
+            vl_embs_list = list(vl_embs_list.unbind(0))
         return [proj(vl_h) for proj, vl_h in zip(self.project_layers, vl_embs_list)]
 
     def _encode_vl_hidden_states(
@@ -268,8 +442,16 @@ class Qwen_PI_v3(baseframework):
                 output_hidden_states=True,
                 return_dict=True,
             )
-            vl_embs_list = list(qwenvl_outputs.hidden_states[-self.num_action_dit_layers:])
-            vl_embs_list = self._project_vl_hidden_for_action(vl_embs_list)
+            stacked_hs = getattr(qwenvl_outputs, "_starvla_stacked_hs", None)
+            if (
+                self._opt_fast_projectors_v2
+                and stacked_hs is not None
+                and stacked_hs.shape[0] == self.num_action_dit_layers
+            ):
+                vl_embs_list = self._project_vl_hidden_for_action(stacked_hs)
+            else:
+                vl_embs_list = list(qwenvl_outputs.hidden_states[-self.num_action_dit_layers:])
+                vl_embs_list = self._project_vl_hidden_for_action(vl_embs_list)
         return vl_embs_list, attention_mask
 
     def forward(
@@ -288,16 +470,21 @@ class Qwen_PI_v3(baseframework):
                 action_loss (torch.Tensor): Scalar diffusion noise prediction loss.
         """
         batch_images = [example["image"] for example in examples]  # List[List[PIL.Image]], length B
-        instructions = [example["lang"] for example in examples]  # List[str], length B
         actions = [example["action"] for example in examples]  # List[ndarray (T, action_dim)]
-        state = (
-            [example["state"] for example in examples] if "state" in examples[0] else None
-        )  # List[ndarray (1, state_dim)] or None
 
-        # Prepend discretised proprioceptive state to each instruction string.
-        instructions = (
-            self.add_discretized_state_to_instruction(instructions, state) if state is not None else instructions
-        )
+        staged = self._staged_instructions
+        if staged is not None and staged[0] == id(examples):
+            self._staged_instructions = None
+            instructions = staged[1]
+        else:
+            instructions = [example["lang"] for example in examples]  # List[str], length B
+            state = (
+                [example["state"] for example in examples] if "state" in examples[0] else None
+            )  # List[ndarray (1, state_dim)] or None
+            # Prepend discretised proprioceptive state to each instruction string.
+            instructions = (
+                self.add_discretized_state_to_instruction(instructions, state) if state is not None else instructions
+            )
         state = None  # state is now encoded in the instruction tokens
 
         # Step 1: encode through QwenVL
@@ -307,9 +494,26 @@ class Qwen_PI_v3(baseframework):
         # Step 2: compute flow-matching loss over the action chunk
         with torch.autocast("cuda", dtype=torch.float32):
             # Align labels: keep only the last action_horizon timesteps.
-            actions = torch.tensor(
-                np.array(actions), device=base_hidden.device, dtype=base_hidden.dtype
-            )  # [B, T_full, action_dim]
+            if self._opt_fast_qwen_inputs and base_hidden.device.type == "cuda":
+                arr = np.asarray(actions)
+                t_cpu = torch.from_numpy(arr)
+                if (
+                    self._act_pin_bufs is None
+                    or self._act_pin_bufs[0].shape != t_cpu.shape
+                    or self._act_pin_bufs[0].dtype != t_cpu.dtype
+                ):
+                    self._act_pin_bufs = (
+                        torch.empty(t_cpu.shape, dtype=t_cpu.dtype, pin_memory=True),
+                        torch.empty(t_cpu.shape, dtype=t_cpu.dtype, pin_memory=True),
+                    )
+                pin = self._act_pin_bufs[self._act_pin_slot]
+                self._act_pin_slot ^= 1
+                pin.copy_(t_cpu)
+                actions = pin.to(device=base_hidden.device, non_blocking=True).to(dtype=base_hidden.dtype)
+            else:
+                actions = torch.from_numpy(np.asarray(actions)).to(
+                    device=base_hidden.device, dtype=base_hidden.dtype, non_blocking=True
+                )  # [B, T_full, action_dim]
             actions_target = actions[:, -self.action_horizon :, :]  # (B, action_horizon, action_dim)
 
             repeated_diffusion_steps = (
@@ -317,12 +521,21 @@ class Qwen_PI_v3(baseframework):
             )
             
             actions_target_repeated = actions_target.repeat(repeated_diffusion_steps, 1, 1)
-            # Repeat every VLM layer embedding to match the duplicated action batch.
-            vl_embs_list_repeated = [h.repeat(repeated_diffusion_steps, 1, 1) for h in vl_embs_list]
-            if backbone_attention_mask is not None:
-                backbone_attention_mask = backbone_attention_mask.repeat(repeated_diffusion_steps, 1).to(
-                    dtype=torch.bool
-                )
+            if os.environ.get("OPT_DIT_DEDUP_KV", "0") == "1":
+                # DedupCrossAttnProcessor2_0 handles unrepeated K/V of shape (B, S_vl, D) directly.
+                vl_embs_list_repeated = vl_embs_list
+                if backbone_attention_mask is not None:
+                    backbone_attention_mask = backbone_attention_mask.to(dtype=torch.bool)
+            else:
+                # Repeat every VLM layer embedding to match the duplicated action batch.
+                if isinstance(vl_embs_list, torch.Tensor) and vl_embs_list.ndim == 4:
+                    vl_embs_list_repeated = vl_embs_list.repeat(1, repeated_diffusion_steps, 1, 1)
+                else:
+                    vl_embs_list_repeated = [h.repeat(repeated_diffusion_steps, 1, 1) for h in vl_embs_list]
+                if backbone_attention_mask is not None:
+                    backbone_attention_mask = backbone_attention_mask.repeat(repeated_diffusion_steps, 1).to(
+                        dtype=torch.bool
+                    )
 
             state_repeated = None
             if state is not None:
@@ -406,7 +619,7 @@ class Qwen_PI_v3(baseframework):
         Follows the π₀.5 convention: bins span [-1, 1] uniformly.
         Example: [-0.5, 0.1, 0.8] -> "95 133 203"
         """
-        discretized_state = np.digitize(state, bins=np.linspace(-1, 1, 256 + 1)[:-1]) - 1
+        discretized_state = np.digitize(state, bins=_STATE_BINS_256) - 1
         return " ".join(map(str, discretized_state))
 
     def add_discretized_state_to_instruction(self, instructions: List[str], states: List[np.ndarray]) -> List[str]:
