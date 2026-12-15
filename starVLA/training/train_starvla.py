@@ -24,6 +24,13 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+# Opt-in speed preset (disabled by default unless --speed_preset or STARVLA_PRESET is set).
+from starVLA.training.trainer_utils.speed_preset import apply_speed_preset_from_env_or_argv
+
+_ACTIVE_SPEED_PRESET = apply_speed_preset_from_env_or_argv(
+    sys.argv[1:], repo_root=Path(_REPO_ROOT)
+)
+
 # Third-Party Libraries
 import numpy as np
 import torch
@@ -886,6 +893,14 @@ if __name__ == "__main__":
         type=str,
         default="examples/simBenchmarks/SimplerEnv/train_files/starvla_cotrain_oxe.yaml",
         help="Path to YAML config",
+    )
+    parser.add_argument(
+        "--speed_preset",
+        "--speed-preset",
+        dest="speed_preset",
+        type=str,
+        default=None,
+        help="Optional opt-in speed preset file (e.g. presets/fast.env or presets/fast_lossless_n1.env; 'null' disables STARVLA_PRESET).",
     )
     args, clipargs = parser.parse_known_args()
 
