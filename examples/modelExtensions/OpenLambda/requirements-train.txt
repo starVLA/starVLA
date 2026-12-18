@@ -1,0 +1,4 @@
+-r requirements-policy.txt
+omegaconf==2.3.0
+rich==14.2.0
+wandb==0.28.1
