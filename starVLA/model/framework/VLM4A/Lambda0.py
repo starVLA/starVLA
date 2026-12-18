@@ -6,15 +6,15 @@ from pathlib import Path
 
 import torch
 
-from starVLA.model.framework.base_framework import baseframework
-from starVLA.model.framework.share_tools import merge_framework_config
-from starVLA.model.lambda0_bridge import (
+from examples.modelExtensions.OpenLambda.lambda0_bridge import (
     SIM_SPACES,
     encode_examples,
     load_native,
     training_datasets,
     validate_policy_contract,
 )
+from starVLA.model.framework.base_framework import baseframework
+from starVLA.model.framework.share_tools import merge_framework_config
 from starVLA.model.tools import FRAMEWORK_REGISTRY
 
 
@@ -112,6 +112,6 @@ class Lambda0Framework(baseframework):
             self.policy.train(was_training)
 
     def save_training_artifacts(self, run_dir):
-        from starVLA.model.lambda0_checkpoint import save_assets
+        from examples.modelExtensions.OpenLambda.lambda0_checkpoint import save_assets
 
         save_assets(self.policy, self.processor, self.bundle, Path(run_dir) / "lambda0_assets")

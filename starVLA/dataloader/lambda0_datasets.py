@@ -5,7 +5,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader, IterableDataset
 
-from starVLA.model.lambda0_bridge import read_bundle, training_datasets
+from examples.modelExtensions.OpenLambda.lambda0_bridge import read_bundle, training_datasets
 
 
 def to_example(sample):

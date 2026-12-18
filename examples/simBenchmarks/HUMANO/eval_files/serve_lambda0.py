@@ -30,7 +30,7 @@ def pack_state(state):
 class HumanoLambda0Policy:
     def __init__(self, checkpoint=None, *, policy=None, **kwargs):
         if policy is None:
-            from starVLA.model.lambda0_bridge import Lambda0Policy
+            from examples.modelExtensions.OpenLambda.lambda0_bridge import Lambda0Policy
 
             policy = Lambda0Policy(checkpoint, action_space_id=5, **kwargs)
         self.policy = policy
@@ -78,7 +78,7 @@ def main():
         embodiment_id=args.embodiment_id,
     )
     if args.suite:
-        from starVLA.model.lambda0_bridge import read_bundle, validate_shared_normalization
+        from examples.modelExtensions.OpenLambda.lambda0_bridge import read_bundle, validate_shared_normalization
 
         bundle = policy.policy.bundle
         _, manifest = read_bundle(bundle)

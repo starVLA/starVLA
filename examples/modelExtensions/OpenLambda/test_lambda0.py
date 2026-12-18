@@ -21,6 +21,19 @@ from omegaconf import OmegaConf
 
 pytest.importorskip("lambda0")
 
+from examples.modelExtensions.OpenLambda.lambda0_bridge import (
+    Lambda0Policy,
+    dataset_contract,
+    encode_examples,
+    load_native,
+    rgb_uint8,
+)
+from examples.modelExtensions.OpenLambda.lambda0_checkpoint import (
+    export_checkpoint,
+    load_starvla_policy,
+    save_assets,
+    verify_assets,
+)
 from examples.modelExtensions.OpenLambda.prepare_humano import source_metadata
 from examples.simBenchmarks.HUMANO.eval_files.serve_lambda0 import (
     STATE_PARTS,
@@ -30,13 +43,6 @@ from examples.simBenchmarks.HUMANO.eval_files.serve_lambda0 import (
 from starVLA.dataloader.lambda0_datasets import make_lambda0_dataloader
 from starVLA.model.framework import base_framework
 from starVLA.model.framework.base_framework import build_framework
-from starVLA.model.lambda0_bridge import Lambda0Policy, dataset_contract, encode_examples, load_native, rgb_uint8
-from starVLA.model.lambda0_checkpoint import (
-    export_checkpoint,
-    load_starvla_policy,
-    save_assets,
-    verify_assets,
-)
 
 
 class ProcessorFixture:
@@ -236,7 +242,7 @@ def test_inference_only_bundle_requires_explicit_embodiment(bundle):
 
 
 def test_shared_suite_normalization_is_checked(bundle):
-    from starVLA.model.lambda0_bridge import validate_shared_normalization
+    from examples.modelExtensions.OpenLambda.lambda0_bridge import validate_shared_normalization
 
     first, second = "humano_fixture", "humano_other"
     manifest_path = bundle / "manifest.json"
@@ -291,7 +297,9 @@ def test_forward_gradients_and_upstream_prediction(tiny_policy, bundle, space):
 
 def test_seed_reset_and_single_normalization(tiny_policy, bundle):
     processor = ProcessorFixture()
-    with mock.patch("starVLA.model.lambda0_bridge.load_native", return_value=(tiny_policy, processor)):
+    with mock.patch(
+        "examples.modelExtensions.OpenLambda.lambda0_bridge.load_native", return_value=(tiny_policy, processor)
+    ):
         # This constructor resolves checkpoint/data_bundle; point the bundle via a symlink.
         checkpoint = bundle.parent / "native"
         checkpoint.mkdir()
@@ -375,10 +383,11 @@ class BlockLambda:
         if fullname == "lambda0" or fullname.startswith("lambda0."):
             raise AssertionError("Optional lambda0 imported eagerly")
 sys.meta_path.insert(0, BlockLambda())
-import starVLA.model.framework.VLM4A.Lambda0
 import starVLA.dataloader
-import starVLA.model.lambda0_checkpoint
+import starVLA.model.framework.base_framework
 assert not any(name.startswith("examples.") for name in sys.modules)
+import starVLA.model.framework.VLM4A.Lambda0
+import examples.modelExtensions.OpenLambda.lambda0_checkpoint
 """
     subprocess.run([sys.executable, "-c", script], check=True)
 
@@ -725,7 +734,7 @@ def test_duplicate_training_datasets_are_rejected(tiny_policy, bundle):
 
 
 def test_inference_only_shared_suite_requires_and_checks_embodiment(bundle):
-    from starVLA.model.lambda0_bridge import validate_shared_normalization
+    from examples.modelExtensions.OpenLambda.lambda0_bridge import validate_shared_normalization
 
     first, second = "humano_fixture", "humano_other"
     manifest_path = bundle / "manifest.json"
@@ -747,7 +756,7 @@ def test_inference_only_shared_suite_requires_and_checks_embodiment(bundle):
 
 
 def test_missing_midtrain_action_head_has_actionable_error(tiny_policy):
-    from starVLA.model.lambda0_bridge import validate_policy_contract
+    from examples.modelExtensions.OpenLambda.lambda0_bridge import validate_policy_contract
 
     with mock.patch.object(tiny_policy.action_space, "specs", {3: tiny_policy.action_space.specs[3]}):
         with pytest.raises(ValueError, match="from_pretrained_or_vlm"):
@@ -783,7 +792,7 @@ def test_explicit_module_avoids_unrelated_optional_imports():
 @pytest.mark.parametrize("via_env", [False, True])
 def test_humano_embodiment_reaches_policy_and_suite_check(monkeypatch, via_env):
     module = importlib.import_module("examples.simBenchmarks.HUMANO.eval_files.serve_lambda0")
-    bridge = importlib.import_module("starVLA.model.lambda0_bridge")
+    bridge = importlib.import_module("examples.modelExtensions.OpenLambda.lambda0_bridge")
     server = types.ModuleType("humano.policy.server")
     server.serve = mock.Mock()
     monkeypatch.setitem(sys.modules, "humano.policy.server", server)

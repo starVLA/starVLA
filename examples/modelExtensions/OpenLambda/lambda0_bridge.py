@@ -244,7 +244,7 @@ class Lambda0Policy:
         self.dataset = dataset
         checkpoint = Path(checkpoint).resolve()
         if checkpoint.is_file():
-            from starVLA.model.lambda0_checkpoint import load_starvla_policy
+            from examples.modelExtensions.OpenLambda.lambda0_checkpoint import load_starvla_policy
 
             self.model, self.processor, bundle = load_starvla_policy(checkpoint)
             # Cast learned parameters only. Non-persistent rotary-frequency

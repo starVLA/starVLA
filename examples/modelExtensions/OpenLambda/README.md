@@ -120,7 +120,7 @@ directories. HUMANO accepts native checkpoint directories or starVLA weight file
 with these assets. Export starVLA weights before serving them with upstream SIMPLE:
 
 ```bash
-"$LAMBDA0_PYTHON" -m starVLA.model.lambda0_checkpoint \
+"$LAMBDA0_PYTHON" -m examples.modelExtensions.OpenLambda.lambda0_checkpoint \
   --checkpoint results/Checkpoints/lambda0_humano_run1/final_model/pytorch_model.pt \
   --output /absolute/path/new-lambda0-export
 ```

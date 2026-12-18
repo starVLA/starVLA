@@ -47,5 +47,5 @@ bash examples/simBenchmarks/SIMPLE/train_files/lambda0/train.sh
 ```
 
 Export resulting starVLA weights with
-`"$LAMBDA0_PYTHON" -m starVLA.model.lambda0_checkpoint` before passing them
+`"$LAMBDA0_PYTHON" -m examples.modelExtensions.OpenLambda.lambda0_checkpoint` before passing them
 to the upstream SIMPLE policy server.

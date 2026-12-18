@@ -1,6 +1,6 @@
 """Portable λ₀ artifacts and strict export of native starVLA wrapper weights.
 
-python -m starVLA.model.lambda0_checkpoint \
+python -m examples.modelExtensions.OpenLambda.lambda0_checkpoint \
     --checkpoint RUN/final_model/pytorch_model.pt --output NEW_HF_DIRECTORY
 """
 
@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import shutil
+from importlib.resources import files
 from pathlib import Path
 
 
@@ -28,7 +29,7 @@ def verify_assets(directory):
 
 def save_assets(policy, processor, bundle, destination):
     """Snapshot config/processor/stats once, separate from potentially huge weights."""
-    from starVLA.model.lambda0_bridge import read_bundle
+    from examples.modelExtensions.OpenLambda.lambda0_bridge import read_bundle
 
     bundle, _ = read_bundle(bundle)
     destination = Path(destination)
@@ -38,7 +39,9 @@ def save_assets(policy, processor, bundle, destination):
     policy.config.save_pretrained(destination)
     processor.save_pretrained(destination)
     shutil.copytree(bundle, destination / "data_bundle")
-    shutil.copyfile(Path(__file__).with_name("lambda0_upstreams.json"), destination / "upstreams.lock.json")
+    (destination / "upstreams.lock.json").write_bytes(
+        files("starVLA.model").joinpath("lambda0_upstreams.json").read_bytes()
+    )
     (destination / "assets.sha256.json").write_text(json.dumps(asset_hashes(destination), indent=2) + "\n")
 
 
