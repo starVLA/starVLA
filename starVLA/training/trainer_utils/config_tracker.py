@@ -11,8 +11,6 @@ class AccessTrackedConfig:
     Only saves configuration items that were actually accessed during execution.
     """
 
-    _original_cfg_snapshot = None
-
     def __init__(self, cfg: Union[DictConfig, ListConfig], parent: "AccessTrackedConfig" = None, key_path: str = ""):
         object.__setattr__(self, "_cfg", cfg)
         object.__setattr__(self, "_parent", parent)
@@ -21,7 +19,7 @@ class AccessTrackedConfig:
         object.__setattr__(self, "_children", {})
 
         if parent is None:
-            AccessTrackedConfig._original_cfg_snapshot = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
+            self._original_cfg_snapshot = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
 
     def _is_list_config(self) -> bool:
         """Check if underlying config is a ListConfig"""
@@ -418,7 +416,7 @@ class AccessTrackedConfig:
         """Export accessed configuration as dictionary (only leaf values)"""
         all_paths = self._collect_all_paths()
         leaf_paths = self._filter_leaf_paths(all_paths)
-        source_cfg = AccessTrackedConfig._original_cfg_snapshot if use_original_values else self.get_root()._cfg
+        source_cfg = self.get_root()._original_cfg_snapshot if use_original_values else self.get_root()._cfg
 
         result = {}
         for path in sorted(leaf_paths):
