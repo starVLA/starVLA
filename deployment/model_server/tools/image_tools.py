@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 from PIL import Image
 
@@ -31,7 +33,13 @@ def resize_with_pad(images: np.ndarray, height: int, width: int, method=Image.BI
     original_shape = images.shape
 
     images = images.reshape(-1, *original_shape[-3:])
+    # Pillow represents grayscale images as (H, W), without a channel axis.
+    grayscale = images.shape[-1] == 1
+    if grayscale:
+        images = images[..., 0]
     resized = np.stack([_resize_with_pad_pil(Image.fromarray(im), height, width, method=method) for im in images])
+    if grayscale:
+        resized = resized[..., None]
     return resized.reshape(*original_shape[:-3], *resized.shape[-3:])
 
 
@@ -56,9 +64,6 @@ def _resize_with_pad_pil(image: Image.Image, height: int, width: int, method: in
     zero_image.paste(resized_image, (pad_width, pad_height))
     assert zero_image.size == (width, height)
     return zero_image
-
-
-from typing import Any
 
 
 def to_pil_preserve(images: Any, scale_float: bool = True):
