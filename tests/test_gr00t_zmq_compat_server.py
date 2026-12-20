@@ -27,11 +27,11 @@ import zmq
 from deployment.model_server.gr00t_obs_adapter import Gr00tCompatPolicy
 from deployment.model_server.tools.zmq_policy_server import ZmqGr00tPolicyServer
 
-
 # ---------------------------------------------------------------------------
 # Bridge-side codec, copied verbatim from gr00t_n1_wbc_bridge_deploy.py so the
 # test exercises the exact bytes the bridge would send/receive.
 # ---------------------------------------------------------------------------
+
 
 def _bridge_encode(obj):
     if isinstance(obj, np.ndarray):
@@ -79,22 +79,40 @@ class BridgeLikeClient:
 # ---------------------------------------------------------------------------
 
 STATE_KEYS = [
-    "state.left_leg", "state.right_leg", "state.waist",
-    "state.left_arm", "state.right_arm", "state.left_hand", "state.right_hand",
+    "state.left_leg",
+    "state.right_leg",
+    "state.waist",
+    "state.left_arm",
+    "state.right_arm",
+    "state.left_hand",
+    "state.right_hand",
 ]
 STATE_DIMS = {
-    "state.left_leg": 6, "state.right_leg": 6, "state.waist": 3,
-    "state.left_arm": 7, "state.right_arm": 7,
-    "state.left_hand": 7, "state.right_hand": 7,
+    "state.left_leg": 6,
+    "state.right_leg": 6,
+    "state.waist": 3,
+    "state.left_arm": 7,
+    "state.right_arm": 7,
+    "state.left_hand": 7,
+    "state.right_hand": 7,
 }
 ACTION_KEYS = [
-    "action.left_arm", "action.right_arm", "action.left_hand", "action.right_hand",
-    "action.waist", "action.base_height_command", "action.navigate_command",
+    "action.left_arm",
+    "action.right_arm",
+    "action.left_hand",
+    "action.right_hand",
+    "action.waist",
+    "action.base_height_command",
+    "action.navigate_command",
 ]
 ACTION_DIMS = {
-    "action.left_arm": 7, "action.right_arm": 7,
-    "action.left_hand": 7, "action.right_hand": 7,
-    "action.waist": 3, "action.base_height_command": 1, "action.navigate_command": 3,
+    "action.left_arm": 7,
+    "action.right_arm": 7,
+    "action.left_hand": 7,
+    "action.right_hand": 7,
+    "action.waist": 3,
+    "action.base_height_command": 1,
+    "action.navigate_command": 3,
 }
 ACTION_DIM = sum(ACTION_DIMS.values())  # 35
 CHUNK = 30
@@ -216,6 +234,15 @@ class Gr00tZmqCompatServerTest(unittest.TestCase):
         self.assertEqual(len(example["image"]), 1)
         self.assertEqual(example["image"][0].shape, (224, 224, 3))
         self.assertEqual(example["image"][0][0, 0, 0], 42)
+
+    def test_multiple_observations_are_rejected_without_closing_the_server(self):
+        for modality, key in [("state", "waist"), ("video", "ego_view")]:
+            with self.subTest(modality=modality):
+                obs = _bridge_observation(n_hist=2)
+                obs[modality][key] = np.repeat(obs[modality][key], 2, axis=0)
+                with self.assertRaisesRegex(RuntimeError, "batch size 1"):
+                    self.client.get_action(obs)
+                self.assertEqual(self.client.call("ping").get("status"), "ok")
 
     def test_missing_state_key_is_reported_not_fatal(self):
         obs = _bridge_observation()
