@@ -26,7 +26,7 @@ heterogeneous robot data. It can initialize a fresh StarVLA OFT, PI, or GR00T ac
 
 For methods and exact evaluation protocols, see the [VLAct paper](https://arxiv.org/abs/2608.27550)
 and [repository](https://github.com/starVLA/VLAct). If you use these artifacts or results, please use
-the [VLAct citation](../README.md#citation).
+the [VLAct citation](../README.md#related-work-citations).
 
 ## Available Finetuning Checkpoints
 
@@ -53,3 +53,16 @@ VM4A provides from-scratch visuomotor baselines that use StarVLA's shared data, 
 | --- | --- | --- |
 | **ACT** | LeRobot ACTPolicy wrapper for direct image-and-state action chunking | real-robot validated; public checkpoint TBD per maintainer discussion |
 | **Diffusion Policy** | Vendored non-hybrid image policy with a ResNet-18 encoder and DDPM action generation | real-robot validated; public checkpoint TBD per maintainer discussion |
+
+## OpenLambda / λ₀
+
+The [λ₀ integration](../examples/modelExtensions/OpenLambda/README.md) uses the
+starVLA trainer with upstream models and normalization. The following are
+upstream releases; they were not trained or benchmarked by this integration.
+
+| Checkpoint | Usage | Source |
+| --- | --- | --- |
+| λ₀ midtrain 100k | Stage III initialization; see the integration guide for HUMANO head preparation | [Hugging Face](https://huggingface.co/lambda-humanoid/lambda0-midtrain-100k) |
+| λ₀ SIMPLE | Six task-specific models | [Hugging Face](https://huggingface.co/lambda-humanoid/lambda0-simple-checkpoints) |
+| λ₀ HUMANO joint | All-in-one model | [Hugging Face](https://huggingface.co/lambda-humanoid/lambda0-humano100-100k) |
+| λ₀ HUMANO per-suite | Suite-specific models | [Hugging Face](https://huggingface.co/lambda-humanoid/lambda0-humano-checkpoints) |

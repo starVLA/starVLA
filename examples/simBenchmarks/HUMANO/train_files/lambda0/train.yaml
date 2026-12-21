@@ -1,0 +1,49 @@
+run_id: lambda0_humano
+run_root_dir: results/Checkpoints
+seed: 42
+wandb_project: starVLA_Lambda0
+wandb_entity: null
+is_debug: false
+version_id: "0.21"
+framework:
+  name: Lambda0
+  module: starVLA.model.framework.VLM4A.Lambda0
+  lambda0:
+    checkpoint: ${oc.env:LAMBDA0_CHECKPOINT}
+    inference_steps: 10
+    gradient_checkpointing: true
+    freeze_vlm: false
+    noise_samples: 1
+    rtc_max_delay: 0
+  action_model:
+    action_horizon: 50
+    action_dim: 78
+    state_dim: 46
+datasets:
+  vla_data:
+    dataset_py: lambda0_datasets
+    data_mix: lambda0_humano
+    bundle: ${oc.env:LAMBDA0_BUNDLE}
+    data_root_dir: ${oc.env:HUMANO_DATA_ROOT}
+    dataset_names: null
+    per_device_batch_size: 1
+    num_workers: 0
+trainer:
+  max_train_steps: 10000
+  num_warmup_steps: 100
+  save_interval: 1000
+  eval_interval: 1000
+  logging_frequency: 10
+  learning_rate:
+    base: 5.0e-5
+  lr_scheduler_type: cosine
+  scheduler_specific_kwargs: {}
+  freeze_modules: null
+  pretrained_checkpoint: null
+  is_resume: false
+  gradient_clipping: 1.0
+  optimizer:
+    betas: [0.9, 0.95]
+    eps: 1.0e-8
+    weight_decay: 1.0e-10
+  save_format: pt

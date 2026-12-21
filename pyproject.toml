@@ -77,6 +77,7 @@ exclude = [
 
 [tool.setuptools.package-data]
 "cogact" = ["py.typed"]
+"starVLA.model" = ["lambda0_upstreams.json"]
 
 [tool.black]
 line-length = 121

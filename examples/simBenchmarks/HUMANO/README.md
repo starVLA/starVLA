@@ -1,5 +1,7 @@
 # HUMANO Training and Evaluation
 
+For λ₀ training and evaluation, see the [OpenLambda guide](../../modelExtensions/OpenLambda/README.md). The instructions below cover GR00T.
+
 [Technical report](https://arxiv.org/abs/2611.41337) | [Project website](https://symbiosis-robotics.github.io/HUMANO/) | [Checkpoints](https://huggingface.co/Symbiosis-Robotics/HUMANO-models)
 
 This example integrates [HUMANO](https://github.com/Symbiosis-Robotics/HUMANO) with starVLA for suite-level training and parallel ID/OOD evaluation. It includes the GR00T N1.7 baseline and public checkpoints for all 8 suites.

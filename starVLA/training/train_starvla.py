@@ -3,11 +3,11 @@
 # Implemented by [Jinhui YE / HKUST University] in [2025].
 
 """
-StarVLA’s trainer is built directly on native PyTorch + Accelerate + DeepSpeed, keeping the loop explicit and easy to hack.
+StarVLA uses native PyTorch + Accelerate + DeepSpeed, keeping the training loop explicit.
 Conventions:
 1. Store runtime state in dicts where possible (simplifies data info, procesing info, config, etc).
 2. Use multiple dataloaders to adapt heterogeneous data types / task mixtures.
-3. Put each training strategy in its own `trainer_*.py` file (avoid large if‑else chains).
+3. Put each training strategy in its own `trainer_*.py` file (avoid large if-else chains).
 """
 
 # Standard Library
@@ -26,8 +26,8 @@ import torch.distributed as dist
 # NPU support: import torch_npu and enable automatic CUDA→NPU mapping.
 # On GPU-only environments this is a no-op (ImportError is silently ignored).
 try:
-    import torch_npu
-    from torch_npu.contrib import transfer_to_npu
+    import torch_npu  # noqa: F401 - importing enables NPU support.
+    from torch_npu.contrib import transfer_to_npu  # noqa: F401 - installs CUDA-to-NPU mappings.
 except ImportError:
     pass
 
@@ -45,7 +45,7 @@ from starVLA.dataloader import build_dataloader
 from starVLA.model.framework.base_framework import build_framework
 from starVLA.model.framework.share_tools import apply_config_compat
 from starVLA.training.trainer_utils.config_tracker import AccessTrackedConfig, wrap_config
-from starVLA.training.trainer_utils.trainer_tools import TrainerUtils, build_param_lr_groups, setup_optimizer_and_scheduler, normalize_dotlist_args
+from starVLA.training.trainer_utils.trainer_tools import TrainerUtils, build_param_lr_groups, normalize_dotlist_args
 
 deepspeed_plugin = None if os.environ.get("STARVLA_DISABLE_DEEPSPEED") == "1" else DeepSpeedPlugin()
 accelerator = Accelerator(deepspeed_plugin=deepspeed_plugin)
@@ -63,6 +63,7 @@ def _get_state_dict(accelerator, model):
     if os.environ.get("STARVLA_DISABLE_DEEPSPEED") == "1":
         return _unwrap_model(accelerator, model).state_dict()
     return accelerator.get_state_dict(model)
+
 
 # Sane Defaults
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
@@ -151,6 +152,12 @@ class VLATrainer(TrainerUtils):
 
         self._init_checkpointing()
         self._adjust_lr_scheduler_for_resume()
+
+        save_artifacts = getattr(self.model, "save_training_artifacts", None)
+        if save_artifacts is not None:
+            if self.accelerator.is_main_process:
+                save_artifacts(self.config.output_dir)
+            self.accelerator.wait_for_everyone()
 
         freeze_modules = (
             self.config.trainer.freeze_modules
@@ -310,7 +317,13 @@ class VLATrainer(TrainerUtils):
             for i, group in enumerate(self.optimizer.param_groups):
                 group_name = group.get("name", str(i))
                 metrics[f"learning_rate/{group_name}"] = last_lrs[i] if i < len(last_lrs) else last_lrs[-1]
-            metrics["epoch"] = round(self.completed_steps / len(self.vla_train_dataloader), 2)
+            # Streaming datasets need not have a finite length/epoch boundary.
+            try:
+                batches_per_epoch = len(self.vla_train_dataloader)
+            except TypeError:
+                batches_per_epoch = None
+            if batches_per_epoch:
+                metrics["epoch"] = round(self.completed_steps / batches_per_epoch, 2)
             if getattr(self, "_wandb_enabled", False):
                 try:
                     wandb.log(metrics, step=self.completed_steps)
@@ -361,12 +374,10 @@ class VLATrainer(TrainerUtils):
                 self.completed_steps += 1
 
             if self.accelerator.is_local_main_process:
-                progress_bar.set_postfix(
-                    {
-                        "data_times": f"{t_end_data - t_start_data:.3f}",
-                        "model_times": f"{t_end_model - t_start_model:.3f}",
-                    }
-                )
+                progress_bar.set_postfix({
+                    "data_times": f"{t_end_data - t_start_data:.3f}",
+                    "model_times": f"{t_end_model - t_start_model:.3f}",
+                })
 
             if self.completed_steps % self.config.trainer.eval_interval == 0:
                 step_metrics = self.eval_action_model(step_metrics)
@@ -383,7 +394,7 @@ class VLATrainer(TrainerUtils):
 
         self._finalize_training()
 
-    def eval_action_model(self, step_metrics: dict = None) -> float:
+    def eval_action_model(self, step_metrics: dict | None = None) -> float:
         """Run simple action-eval on current batch and attach score to metrics."""
         examples = self._get_next_batch()
         actions = [example["action"] for example in examples]

@@ -1,0 +1,219 @@
+{
+  "schema_version": 1,
+  "validation_date": "2026-12-14",
+  "regression_rechecked_date": "2026-12-15",
+  "scope": "Checkpoint and integration compatibility; not new benchmark success-rate measurements",
+  "openlambda_revision": "7f7646937bd27245d56b9bc9be6b6cac6653ba1e",
+  "starvla_base_revision": "eb4511803ed87c3f85b3791160d3005e6c0d9c2b",
+  "inference": {
+    "device": "RTX 4090",
+    "dtype": "bfloat16",
+    "flow_steps": 10,
+    "rtc": false,
+    "reference": "Independently loaded, unmodified lambda0.inference.server.build_app /act"
+  },
+  "native_parity": [
+    {
+      "repo_id": "lambda-humanoid/lambda0-simple-checkpoints",
+      "revision": "fad62db1e14d88ea363a0c69bf3463f8b5c9e89e",
+      "subdirectory": "bend_pick",
+      "weight_sha256": "cbb53bd480acf9077af244492c3845d1bd8cb9f738eadd3015be85440a016ef0",
+      "dataset": "psi_simple_task_01",
+      "embodiment_id": 7,
+      "action_space_id": 3,
+      "observations": 2,
+      "observation_source": "Official frozen SIMPLE evaluation initial observations",
+      "action_shape": [
+        50,
+        36
+      ],
+      "inputs_max_abs": 0.0,
+      "normalized_actions_max_abs": 0.0,
+      "actions_max_abs": 0.0,
+      "continuous_call_max_abs": 0.0,
+      "reset_max_abs": 0.0,
+      "rng_advances": true,
+      "report_sha256": "6365002261719b70f08983925e9518cde87fa436a36f1d8ba4730960ee4df23d"
+    },
+    {
+      "repo_id": "lambda-humanoid/lambda0-simple-checkpoints",
+      "revision": "fad62db1e14d88ea363a0c69bf3463f8b5c9e89e",
+      "subdirectory": "xmove_pick",
+      "weight_sha256": "6a4e8a6180edba621d4664d098a862fae217b673fe9793a162ec28e3eee12c17",
+      "dataset": "psi_simple_task_03",
+      "embodiment_id": 7,
+      "action_space_id": 3,
+      "observations": 2,
+      "observation_source": "Official frozen SIMPLE evaluation initial observations",
+      "action_shape": [
+        50,
+        36
+      ],
+      "inputs_max_abs": 0.0,
+      "normalized_actions_max_abs": 0.0,
+      "actions_max_abs": 0.0,
+      "continuous_call_max_abs": 0.0,
+      "reset_max_abs": 0.0,
+      "rng_advances": true,
+      "report_sha256": "4f0cbca78bba51c15aee1b93fa3b679dc256a28a23bc176f497012f2adb4126f"
+    },
+    {
+      "repo_id": "lambda-humanoid/lambda0-humano100-100k",
+      "revision": "cb8c33583b7a9dd0a72d564a5d41c3d4d402506c",
+      "subdirectory": "",
+      "weight_sha256": "29bc01e15c03d43b8923fdf6619acbcbc2a796348ecf4cc3a6d66ed6e578512c",
+      "dataset": "humano_basic__G1WholebodyGroundBoxPickTeleop",
+      "embodiment_id": 5,
+      "action_space_id": 5,
+      "observations": 4,
+      "observation_source": "Previously recorded HUMANO simulation observations",
+      "action_shape": [
+        50,
+        78
+      ],
+      "inputs_max_abs": 0.0,
+      "normalized_actions_max_abs": 0.0,
+      "actions_max_abs": 0.0,
+      "continuous_call_max_abs": 0.0,
+      "reset_max_abs": 0.0,
+      "rng_advances": true,
+      "report_sha256": "0c4473e15d4f80b0b523162eba63889c516a0dcffc1fa1f248c8584840af0267"
+    },
+    {
+      "repo_id": "lambda-humanoid/lambda0-humano-checkpoints",
+      "revision": "1a612c1fd0ec500aac9408e299bfbd20480cf1aa",
+      "subdirectory": "basic",
+      "weight_sha256": "5b30835ed6ef358addc28983a7fe83de3284e5dfd57af2752ff48e6f32d3beb5",
+      "dataset": "humano_basic__G1WholebodyGroundBoxPickTeleop",
+      "embodiment_id": 5,
+      "action_space_id": 5,
+      "observations": 4,
+      "observation_source": "Previously recorded HUMANO simulation observations",
+      "action_shape": [
+        50,
+        78
+      ],
+      "inputs_max_abs": 0.0,
+      "normalized_actions_max_abs": 0.0,
+      "actions_max_abs": 0.0,
+      "continuous_call_max_abs": 0.0,
+      "reset_max_abs": 0.0,
+      "rng_advances": true,
+      "report_sha256": "47a0ae2031d51ebb825994208d2c2cc1a67045f0f11ef010a5694d56a983ac7e"
+    }
+  ],
+  "http": {
+    "simple": {
+      "shape": [
+        50,
+        36
+      ],
+      "reference_max_abs": 0.0,
+      "passed": true
+    },
+    "humano_joint": {
+      "shape": [
+        40,
+        78
+      ],
+      "reference_max_abs": 0.0,
+      "reset_exact": true,
+      "rng_advances": true,
+      "passed": true
+    },
+    "humano_basic": {
+      "shape": [
+        40,
+        78
+      ],
+      "reference_max_abs": 0.0,
+      "reset_exact": true,
+      "rng_advances": true,
+      "passed": true
+    }
+  },
+  "real_weight_serialization": {
+    "simple": {
+      "wrapped": {
+        "equal": true,
+        "max_abs": 0.0
+      },
+      "exported": {
+        "equal": true,
+        "max_abs": 0.0
+      }
+    },
+    "humano": {
+      "wrapped": {
+        "equal": true,
+        "max_abs": 0.0
+      },
+      "exported": {
+        "equal": true,
+        "max_abs": 0.0
+      }
+    }
+  },
+  "midtrain_initialization": {
+    "simple_initialization_loads": true,
+    "upstream_expansion_preserves_existing_tensors": 987,
+    "new_tensors": [
+      "action_space.action_decoders.5.bias",
+      "action_space.action_decoders.5.weight",
+      "action_space.action_encoders.5.bias",
+      "action_space.action_encoders.5.weight"
+    ],
+    "prepared_checkpoint_strict_reload": true,
+    "passed": true
+  },
+  "short_physics_playback": {
+    "simple": {
+      "scope": "standalone upstream robot/controller action playback; no benchmark scene or Isaac",
+      "control_steps": 5,
+      "physics_steps": 100,
+      "simulated_seconds": 0.10000000000000007,
+      "finite": true,
+      "mujoco_warning_counts": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "passed": true
+    },
+    "humano": {
+      "scope": "standalone upstream robot/controller action playback; no benchmark scene or Isaac",
+      "control_steps": 5,
+      "physics_steps": 50,
+      "simulated_seconds": 0.10000000000000007,
+      "finite": true,
+      "mujoco_warning_counts": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "passed": true
+    }
+  },
+  "regression": {
+    "passed": 62,
+    "command": "STARVLA_DISABLE_DEEPSPEED=1 NO_ALBUMENTATIONS_UPDATE=1 python -m pytest examples/modelExtensions/OpenLambda/test_lambda0.py tests/test_config_overrides.py tests/test_single_process_dist_safety.py tests/test_model_tools.py -q",
+    "training": "One tiny-model optimizer step per benchmark; deterministic processor fixture, no model downloads",
+    "log_sha256": "679a3d0ca8d29c5b18bd1fe731d2288683ee2c2eb1de3be20a3607ff4dc7421d"
+  },
+  "limitations": [
+    "No new complete benchmark episodes or integration success-rate measurements",
+    "No full-size optimizer training run or multi-GPU validation",
+    "Remaining four SIMPLE task weights and seven HUMANO suite weights received configuration checks only",
+    "Raw observation/video assets and debug/download scripts remain outside this repository"
+  ]
+}
