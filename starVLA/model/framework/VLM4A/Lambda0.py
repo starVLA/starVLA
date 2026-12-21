@@ -114,4 +114,10 @@ class Lambda0Framework(baseframework):
     def save_training_artifacts(self, run_dir):
         from examples.modelExtensions.OpenLambda.lambda0_checkpoint import save_assets
 
-        save_assets(self.policy, self.processor, self.bundle, Path(run_dir) / "lambda0_assets")
+        save_assets(
+            self.policy,
+            self.processor,
+            self.bundle,
+            Path(run_dir) / "lambda0_assets",
+            resume=self.config.trainer.get("is_resume", False),
+        )

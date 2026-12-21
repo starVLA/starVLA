@@ -10,6 +10,7 @@ import json
 import shutil
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def asset_hashes(directory):
@@ -25,24 +26,37 @@ def verify_assets(directory):
     expected = json.loads((directory / "assets.sha256.json").read_text())
     if asset_hashes(directory) != expected:
         raise ValueError(f"Lambda0 assets changed or are incomplete: {directory}")
+    return expected
 
 
-def save_assets(policy, processor, bundle, destination):
-    """Snapshot config/processor/stats once, separate from potentially huge weights."""
+def save_assets(policy, processor, bundle, destination, *, resume=False):
+    """Save an asset snapshot, or verify and reuse it when resuming a run."""
     from examples.modelExtensions.OpenLambda.lambda0_bridge import read_bundle
 
     bundle, _ = read_bundle(bundle)
     destination = Path(destination)
-    if destination.exists():
+    existing = destination.exists()
+    if existing and not resume:
         raise FileExistsError(f"Refusing to replace existing Lambda0 assets: {destination}")
-    destination.mkdir(parents=True)
-    policy.config.save_pretrained(destination)
-    processor.save_pretrained(destination)
-    shutil.copytree(bundle, destination / "data_bundle")
-    (destination / "upstreams.lock.json").write_bytes(
-        files("starVLA.model").joinpath("lambda0_upstreams.json").read_bytes()
-    )
-    (destination / "assets.sha256.json").write_text(json.dumps(asset_hashes(destination), indent=2) + "\n")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent, prefix=".lambda0-assets-") as directory:
+        staged = Path(directory) / "assets"
+        staged.mkdir()
+        policy.config.save_pretrained(staged)
+        processor.save_pretrained(staged)
+        (staged / "upstreams.lock.json").write_bytes(
+            files("starVLA.model").joinpath("lambda0_upstreams.json").read_bytes()
+        )
+        if existing:
+            saved = verify_assets(destination)
+            expected = asset_hashes(staged)
+            expected.update({f"data_bundle/{name}": digest for name, digest in asset_hashes(bundle).items()})
+            if saved != expected:
+                raise ValueError(f"Current Lambda0 assets differ from the run snapshot: {destination}")
+            return
+        shutil.copytree(bundle, staged / "data_bundle")
+        (staged / "assets.sha256.json").write_text(json.dumps(asset_hashes(staged), indent=2) + "\n")
+        staged.rename(destination)
 
 
 def load_starvla_policy(checkpoint, assets=None):

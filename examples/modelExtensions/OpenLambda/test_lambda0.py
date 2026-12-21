@@ -541,6 +541,19 @@ def test_native_trainer_step_and_artifacts(tiny_policy, bundle, tmp_path, monkey
     expected = native.predict(sample["image"][0], sample["state"], sample["lang"], inference_seed=13)
     np.testing.assert_array_equal(actual, expected)
 
+    assets = run / "lambda0_assets" / "assets.sha256.json"
+    snapshot = assets.read_bytes()
+    cfg.trainer.is_resume = True
+    cfg.trainer.max_train_steps = 2
+    with (
+        mock.patch("starVLA.model.framework.VLM4A.Lambda0.load_native", return_value=(tiny_policy, ProcessorFixture())),
+        mock.patch.object(train_starvla, "build_dataloader", return_value=loader),
+    ):
+        train_starvla.main(cfg)
+    assert (run / "checkpoints/steps_2_pytorch_model.pt").is_file()
+    assert assets.read_bytes() == snapshot
+    verify_assets(assets.parent)
+
 
 def test_simulation_launchers_forward_arguments(tmp_path):
     capture = tmp_path / "args.json"
