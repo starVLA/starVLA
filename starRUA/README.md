@@ -7,10 +7,10 @@ StarRUA extends StarVLA with supervised fine-tuning (SFT) for multi-turn robot c
 ## 1. From Toy Quick Start to RUA Scaling
 
 <p align="center">
-  <img src="assets/starrua-workflow.gif" alt="StarRUA Overview: Teach an open-source VLM to control a robot arm, toy LIBERO quick start in 5 GPU-hours, multi-axis evaluation &amp; 5-way zero-shot extrapolation, and RUA data scaling from 4.6K to 113.7K+ trajectories.">
+  <img src="assets/starrua-workflow.gif" alt="StarRUA Overview: Teach an open-source VLM to control a robot arm, toy LIBERO quick start in 5 GPU-hours, multi-axis evaluation &amp; 5-way zero-shot extrapolation, and RUA data scaling from 4.1K to 113.7K+ trajectories.">
 </p>
 
-StarRUA is **a big bet on SFT** — click any step below to inspect its standalone animation (the overview above auto-plays all four sequentially):
+Click any step below to inspect its standalone animation (the overview above auto-plays all four sequentially):
 
 <details>
 <summary><strong>01 · Teach an Open VLM</strong> — closed-loop visual control with multi-turn trajectory SFT, without adding a custom action head</summary>
@@ -18,7 +18,7 @@ StarRUA is **a big bet on SFT** — click any step below to inspect its standalo
 </details>
 
 <details>
-<summary><strong>02 · Toy Quick Start (Train)</strong> — compact 3-suite LIBERO (<code>4,639</code> trajectories) trained in <strong>2 GPUs × 2h 40m (≈ 5 GPU-h)</strong> with <code>Accelerate DDP</code> (<code>2.38×</code> faster), or up to <code>152K</code> tokens / <code>66</code> frames with <code>verl FSDP2 + SP2</code></summary>
+<summary><strong>02 · Toy Quick Start (Train)</strong> — compact 3-suite LIBERO (<code>4,147</code> trajectories) trained in <strong>2 GPUs × 2h 40m (≈ 5 GPU-h)</strong> with <code>Accelerate DDP</code> (<code>2.38×</code> faster), or up to <code>152K</code> tokens / <code>66</code> frames with <code>verl FSDP2 + SP2</code></summary>
 <p align="center"><img src="assets/starrua-02-quickstart.gif" alt="Step 02: Compact LIBERO toy set trains a baseline agent in 5 GPU-hours."></p>
 </details>
 
@@ -28,8 +28,8 @@ StarRUA is **a big bet on SFT** — click any step below to inspect its standalo
 </details>
 
 <details>
-<summary><strong>04 · Scale Diverse RUA Data</strong> — keep the SFT loop fixed and mix diverse RUA datasets (<code>4.6K → 55.8K → 61.7K → 113.7K+</code> across <code>ShareRUA</code>, <code>RoboCasa365</code>, <code>CaPtain</code>, <code>EmbodiedBench</code>, <code>Guava</code>, <code>YAM</code>, or your own rollouts)</summary>
-<p align="center"><img src="assets/starrua-04-scaling.gif" alt="Step 04: The same SFT recipe scales from 4.6K to 113.7K+ RUA trajectories."></p>
+<summary><strong>04 · Scale Diverse RUA Data</strong> — keep the SFT loop fixed and mix diverse RUA datasets (<code>4.1K → 55.8K → 61.7K → 113.7K+</code> across <code>ShareRUA</code>, <code>RoboCasa365</code>, <code>CaPtain</code>, <code>EmbodiedBench</code>, <code>Guava</code>, <code>YAM</code>, or your own rollouts)</summary>
+<p align="center"><img src="assets/starrua-04-scaling.gif" alt="Step 04: The same SFT recipe scales from 4.1K to 113.7K+ RUA trajectories."></p>
 </details>
 
 <a name="2-quick-start-trajectory-sft-on-libero"></a>
@@ -40,14 +40,14 @@ StarRUA is **a big bet on SFT** — click any step below to inspect its standalo
 
 ### Supervised fine-tuning dataset
 
-This quick start uses LIBERO trajectories to illustrate SFT. Each sample covers one interaction from the task instruction to the final action. Each turn pairs two camera views and the robot state with the recorded rationale and arm and gripper command. Both models train on the same three LIBERO suites. The fourth suite, LIBERO-Long, tests whether the policy can use these skills on held-out tasks.
+This quick start uses LIBERO trajectories from [`shareRUA/pear-libero-trajectory`](https://huggingface.co/datasets/shareRUA/pear-libero-trajectory) to illustrate SFT. Each sample covers one interaction from the task instruction to the final action. Each turn pairs two camera views and the robot state with the recorded rationale and arm and gripper command. Both models train on the same three LIBERO suites. The fourth suite, LIBERO-Long, tests whether the policy can use these skills on held-out tasks.
 
 | Training suite | Tasks | Trajectories | Share of trajectories | Action turns | Camera images |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Goal | 10 | 1,058 | 22.8% | 9,977 | 19,954 |
-| Spatial | 10 | 1,704 | 36.7% | 16,811 | 33,622 |
-| Object | 10 | 1,877 | 40.5% | 18,802 | 37,604 |
-| **Total** | **30** | **4,639** | **100%** | **45,590** | **91,180** |
+| Goal | 10 | 1,091 | 26.3% | 10,547 | 21,094 |
+| Spatial | 10 | 1,602 | 38.6% | 16,165 | 32,330 |
+| Object | 10 | 1,454 | 35.1% | 14,845 | 29,690 |
+| **Total** | **30** | **4,147** | **100%** | **41,557** | **83,114** |
 
 <a name="standard-libero-results"></a>
 
@@ -180,7 +180,7 @@ Browse public robot datasets in the [ShareRUA dataset collection](https://huggin
 
 | Dataset | Distinct training examples | Contents |
 | --- | ---: | --- |
-| Compact LIBERO | 4,639 complete rollouts | 30 Goal, Spatial and Object tasks, with 45,590 assistant turns and 91,180 images. |
+| Compact LIBERO | 4,147 complete rollouts | 30 Goal, Spatial and Object tasks, with 41,557 assistant turns and 83,114 images. [Source dataset](https://huggingface.co/datasets/shareRUA/pear-libero-trajectory) |
 | Expanded LIBERO | 55,857 trajectory records | Successful LIBERO trajectories from a broader collection. |
 | Multi-source embodied mix | 61,726 records | Expanded LIBERO plus 5,869 windows from CaPtain (5,129), EmbodiedBench (624), Guava (72) and YAM (44). |
 | ShareRUA LIBERO subset | 6,133 complete rollouts | Successful Goal, Spatial, Object and LIBERO-90 rollouts. [Source dataset](https://huggingface.co/datasets/shareRUA/libero-pear-10k-trajectories) |
