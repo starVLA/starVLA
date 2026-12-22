@@ -40,7 +40,7 @@ Click any step below to inspect its standalone animation (the overview above aut
 
 ### Supervised fine-tuning dataset
 
-This quick start uses LIBERO trajectories from [`shareRUA/pear-libero-trajectory`](https://huggingface.co/datasets/shareRUA/pear-libero-trajectory) to illustrate SFT. Each sample covers one interaction from the task instruction to the final action. Each turn pairs two camera views and the robot state with the recorded rationale and arm and gripper command. Both models train on the same three LIBERO suites. The fourth suite, LIBERO-Long, tests whether the policy can use these skills on held-out tasks.
+This quick start uses LIBERO trajectories from [`shareRUA/starrua-libero-4k`](https://huggingface.co/datasets/shareRUA/starrua-libero-4k) to illustrate SFT. Each sample covers one interaction from the task instruction to the final action. Each turn pairs two camera views and the robot state with the recorded rationale and arm and gripper command. Both models train on the same three LIBERO suites. The fourth suite, LIBERO-Long, tests whether the policy can use these skills on held-out tasks.
 
 | Training suite | Tasks | Trajectories | Share of trajectories | Action turns | Camera images |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -180,7 +180,7 @@ Browse public robot datasets in the [ShareRUA dataset collection](https://huggin
 
 | Dataset | Distinct training examples | Contents |
 | --- | ---: | --- |
-| Compact LIBERO | 4,147 complete rollouts | 30 Goal, Spatial and Object tasks, with 41,557 assistant turns and 83,114 images. [Source dataset](https://huggingface.co/datasets/shareRUA/pear-libero-trajectory) |
+| Compact LIBERO | 4,147 complete rollouts | 30 Goal, Spatial and Object tasks, with 41,557 assistant turns and 83,114 images. [Source dataset](https://huggingface.co/datasets/shareRUA/starrua-libero-4k) |
 | Expanded LIBERO | 55,857 trajectory records | Successful LIBERO trajectories from a broader collection. |
 | Multi-source embodied mix | 61,726 records | Expanded LIBERO plus 5,869 windows from CaPtain (5,129), EmbodiedBench (624), Guava (72) and YAM (44). |
 | ShareRUA LIBERO subset | 6,133 complete rollouts | Successful Goal, Spatial, Object and LIBERO-90 rollouts. [Source dataset](https://huggingface.co/datasets/shareRUA/libero-pear-10k-trajectories) |
