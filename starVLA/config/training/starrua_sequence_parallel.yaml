@@ -1,0 +1,52 @@
+backend: verl
+
+defaults:
+  - sft_trainer_engine
+  - _self_
+
+hydra:
+  searchpath: [pkg://verl.trainer.config]
+
+model:
+  path: ${oc.env:MODEL_PATH}
+  use_remove_padding: true
+  use_fused_kernels: true
+  enable_gradient_checkpointing: true
+  enable_activation_offload: true
+  override_config:
+    attn_implementation: flash_attention_2
+
+engine:
+  strategy: fsdp2
+  fsdp_size: 8
+  ulysses_sequence_parallel_size: ${engine.fsdp_size}
+  mixed_precision:
+    param_dtype: bf16
+    reduce_dtype: fp32
+    buffer_dtype: fp32
+  optimizer_offload: true
+
+data:
+  format: cached
+  train_files: ${oc.env:DATA_INDEX}
+  val_files: null
+  custom_cls: {path: 'pkg://starVLA.dataloader.agentic_dataset.cached_rollout', name: VerlRolloutDataset}
+  train_batch_size: 8
+  micro_batch_size_per_gpu: 1
+  num_workers: 1
+  pad_mode: no_padding
+  max_length: 164096
+  max_token_len_per_gpu: 20512
+
+optim:
+  lr: 1.0e-5
+  lr_warmup_steps_ratio: 0.03
+  lr_scheduler_type: cosine
+
+trainer:
+  project_name: starrua-sft
+  total_epochs: 1
+  n_gpus_per_node: ${engine.fsdp_size}
+  save_freq: 100
+  max_ckpt_to_keep: 2
+  logger: [console]

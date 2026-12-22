@@ -52,6 +52,8 @@ exclude = [
     "cache.*",
     "playground",    # playground directory (contains symlinks to Datasets, Models)
     "playground.*",
+    # Historical evaluation scripts run from their archived checkout.
+    "starRUA.eval_files.general_capabilities",
     "results",       # result directory
     "results.*",
     "checkpoints",   # model checkpoint
@@ -76,6 +78,13 @@ exclude = [
 ]
 
 [tool.setuptools.package-data]
+"starRUA.train_files" = ["train_sequence_parallel.sh", "SEQUENCE_PARALLEL.md", "THROUGHPUT.md"]
+"starRUA.train_files.config" = ["qwen35.yaml", "qwen4.yaml", "qwen4_verl.yaml"]
+"starRUA.train_files.qwen4" = ["README.md"]
+"starRUA.train_files.agentic_mix" = ["launch_holdout.sh"]
+"starRUA.train_files.verl" = ["install.sh", "*.patch", "LICENSE", "NOTICE"]
+"starRUA.eval_files.robot_tasks" = ["PEAR-LICENSE", "PEAR-NOTICE"]
+"starVLA" = ["config/training/starrua_sequence_parallel.yaml"]
 "cogact" = ["py.typed"]
 "starVLA.model" = ["lambda0_upstreams.json"]
 

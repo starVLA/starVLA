@@ -70,6 +70,10 @@ def build_dataloader(cfg, dataset_py="lerobot_datasets_oxe"):
             output_dir = Path(cfg.output_dir)
             vla_dataset.save_dataset_statistics(output_dir / "dataset_statistics.json")
         return vla_train_dataloader
+    elif dataset_py == "agentic_rollout":
+        from starVLA.dataloader.agentic_dataset.agentic_rollout import make_agentic_rollout_dataloader
+
+        return make_agentic_rollout_dataloader(cfg)
     elif dataset_py == "vlm_datasets":
         from starVLA.dataloader.vlm_datasets import make_vlm_dataloader
 

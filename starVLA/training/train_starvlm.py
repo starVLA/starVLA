@@ -31,13 +31,8 @@ from transformers import AutoProcessor, get_scheduler
 
 # Local Modules
 from starVLA.dataloader import build_dataloader
-from starVLA.model.framework.base_framework import build_framework
 from starVLA.training.trainer_utils.config_tracker import AccessTrackedConfig, wrap_config
-from starVLA.training.trainer_utils.trainer_tools import TrainerUtils, build_param_lr_groups, setup_optimizer_and_scheduler, normalize_dotlist_args
-
-deepspeed_plugin = DeepSpeedPlugin()
-accelerator = Accelerator(deepspeed_plugin=deepspeed_plugin)
-accelerator.print(accelerator.state)
+from starVLA.training.trainer_utils.trainer_tools import TrainerUtils, setup_optimizer_and_scheduler, normalize_dotlist_args
 
 # Sane Defaults
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
@@ -64,7 +59,8 @@ def setup_directories(cfg) -> Path:
 
 def prepare_data(cfg, accelerator, output_dir) -> DataLoader:
     """Prepare VLM training data."""
-    logger.info(f"Creating VLM Dataset `{cfg.datasets.vlm_data.dataset_use}`")
+    if getattr(accelerator, "is_main_process", False):
+        logger.info(f"Creating VLM Dataset with {cfg.datasets.vlm_data.dataset_py}")
     vlm_train_dataloader = build_dataloader(cfg=cfg, dataset_py=cfg.datasets.vlm_data.dataset_py)
 
     accelerator.dataloader_config.dispatch_batches = False
@@ -319,6 +315,17 @@ class VLAMTrainer(TrainerUtils):
 
 
 def main(cfg) -> None:
+    from starVLA.model.framework.base_framework import build_framework
+
+    accelerator = Accelerator(deepspeed_plugin=DeepSpeedPlugin())
+    accelerator.print(accelerator.state)
+    if cfg.get("is_debug", False) and dist.is_initialized() and dist.get_rank() == 0:
+        import debugpy
+
+        debugpy.listen(("0.0.0.0", 10092))
+        print("🔍 Rank 0 waiting for debugger attach on port 10092...")
+        debugpy.wait_for_client()
+
     logger.info("VLA Training :: Warming Up")
 
     cfg = wrap_config(cfg)
@@ -364,12 +371,5 @@ if __name__ == "__main__":
 
     # Store source config path for later copying to output dir
     cfg.config_yaml = args.config_yaml
-
-    if cfg.is_debug and dist.is_initialized() and dist.get_rank() == 0:
-        import debugpy
-
-        debugpy.listen(("0.0.0.0", 10092))
-        print("🔍 Rank 0 waiting for debugger attach on port 10092...")
-        debugpy.wait_for_client()
 
     main(cfg)
