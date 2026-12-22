@@ -46,6 +46,8 @@ StarVLA is a powerful and flexible codebase for robotics research. It provides i
 
 > **💡 Tip:** Files under any `**/bar/` directory are git-ignored, so you can place your custom scripts there (e.g., `examples/simBenchmarks/LIBERO/train_files/bar/my_train.sh`) without polluting the repo.
 
+**[2026/12/22]** 🧩 Added [**starMoE**](examples/modelExtensions/starMoE/README.md) for MoE vision-language backbones (Qwen3-VL-MoE and Qwen4-MoE) with `QwenOFT` training recipes and released checkpoints.
+
 **[2026/12/14]** 🤖 Added [OpenLambda / λ₀](examples/modelExtensions/OpenLambda/README.md) integration for [SIMPLE](examples/simBenchmarks/SIMPLE) and [HUMANO](examples/simBenchmarks/HUMANO), with starVLA fine-tuning recipes and upstream simulation evaluation entry points.
 
 **[2026/09/05]** 🏠 We have updated the [RoboCasa365 (PandaOmron) integration](examples/simBenchmarks/Robocasa_365) with a consolidated data, training, and evaluation guide and a 50-task local research snapshot covering StarVLA-OFT, StarVLA-PI, and StarVLA-GR00T. The best selected local result is **StarVLA-PI at 40.64% (1,016/2,500)**. These target-task/target-kitchen results are provided for research reference and are not official RoboCasa leaderboard submissions.
@@ -181,7 +183,8 @@ Achieve **state-of-the-art (SOTA) performance** on a variety of benchmarks, as f
 
 > **📖 New to StarVLA?** Check out our step-by-step [**Quick Start Guide**](docs/starVLA_guideline.md) — a complete walkthrough from installation to training to evaluation using the LIBERO benchmark.
 
-starMoE includes Qwen3-VL MoE policies for LIBERO and Bridge/RT-1, plus a Qwen4-OFT training example. [starMoE models and training guide](examples/modelExtensions/starMoE/README.md)
+> **🧩 MoE Backbones:** [**starMoE**](examples/modelExtensions/starMoE/README.md) provides Qwen3-VL-MoE checkpoints and MoE training recipes for `QwenOFT`.
+
 ---
 
 ## Benchmark Results

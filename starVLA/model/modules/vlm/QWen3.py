@@ -6,17 +6,22 @@ from typing import Optional
 
 import torch
 import torch.distributed as dist
+import torch.nn as nn
 import torch.nn.functional as F
-from starVLA.model.tools import has_flash_attn  # unified flash-attn detection (GPU / NPU)
-from starVLA.training.trainer_utils import initialize_overwatch
-from transformers import (
-    AutoConfig,
-    AutoProcessor,
-    Qwen3VLForConditionalGeneration,
-    Qwen3VLMoeForConditionalGeneration,
-)
+from transformers import AutoConfig, AutoProcessor, Qwen3VLForConditionalGeneration
 from transformers.activations import ACT2FN
 from transformers.modeling_outputs import CausalLMOutputWithPast
+
+from starVLA.model.tools import has_flash_attn  # unified flash-attn detection (GPU / NPU)
+from starVLA.training.trainer_utils import initialize_overwatch
+
+try:
+    from transformers import Qwen3VLMoeForConditionalGeneration
+except ImportError as _import_err:  # pragma: no cover
+    Qwen3VLMoeForConditionalGeneration = None
+    _QWEN3_MOE_IMPORT_ERROR = _import_err
+else:
+    _QWEN3_MOE_IMPORT_ERROR = None
 
 logger = initialize_overwatch(__name__)
 
@@ -30,9 +35,6 @@ _ACTION_TOKEN_MIN = 151669  # how can we know this range? check how you add fast
 _ACTION_TOKEN_MAX = (
     153716  # here only for fast_tokenizer, see starVLA/model/modules/vlm/tools/add_qwen_special_tokens/README.md
 )
-
-
-import torch.nn as nn
 
 
 def _patch_deepspeed_topkgating_for_qwen_topk() -> None:
@@ -78,7 +80,11 @@ def _patch_deepspeed_topkgating_for_qwen_topk() -> None:
             if ep_group is not None:
                 dist.all_reduce(new_capacity, op=dist.ReduceOp.MAX, group=ep_group)
             if ds_moe.groups._get_expert_model_parallel_world_size() == 1:
-                tp = 1 if ds_moe.groups.mpu is None else ds_moe.bwc_tensor_model_parallel_world_size(mpu=ds_moe.groups.mpu)
+                tp = (
+                    1
+                    if ds_moe.groups.mpu is None
+                    else ds_moe.bwc_tensor_model_parallel_world_size(mpu=ds_moe.groups.mpu)
+                )
                 new_capacity = torch.ceil(new_capacity / tp).mul(tp).to(new_capacity.dtype)
             capacity = new_capacity
 
@@ -234,6 +240,11 @@ class _QWen3_VL_Interface(nn.Module):
         # drops the MoE expert weights and randomly re-initializes the MLP layers.
         _base_cfg = AutoConfig.from_pretrained(model_id)
         if getattr(_base_cfg, "model_type", "") == "qwen3_vl_moe":
+            if Qwen3VLMoeForConditionalGeneration is None:
+                raise ImportError(
+                    "Qwen3VLMoeForConditionalGeneration is not available in the installed `transformers` version. "
+                    f"Original import error: {_QWEN3_MOE_IMPORT_ERROR}"
+                )
             _vlm_cls = Qwen3VLMoeForConditionalGeneration
         else:
             _vlm_cls = Qwen3VLForConditionalGeneration
@@ -287,7 +298,7 @@ class _QWen3_VL_Interface(nn.Module):
         **kwargs,
     ) -> CausalLMOutputWithPast:
         """
-        Forward pass delegating to underlying Qwen2.5-VL backbone.
+        Forward pass delegating to underlying Qwen3-VL backbone.
         """
 
         with torch.autocast("cuda", dtype=torch.bfloat16):
@@ -296,6 +307,28 @@ class _QWen3_VL_Interface(nn.Module):
             )
 
         return outputs
+
+    def forward_last_hidden_state(self, **kwargs) -> torch.Tensor:
+        """
+        Run the base multimodal backbone directly and return only the final hidden state.
+
+        Skips the causal-LM vocabulary head and all-layer hidden-state retention,
+        reducing memory overhead for action-token regression (e.g., QwenOFT).
+        """
+        base_model = getattr(self.model, "model", None)
+        if base_model is None:
+            outputs = self.forward(**kwargs, output_attentions=False, output_hidden_states=True, return_dict=True)
+            return outputs.hidden_states[-1]
+
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            outputs = base_model(
+                **kwargs,
+                output_attentions=False,
+                output_hidden_states=False,
+                return_dict=True,
+                use_cache=False,
+            )
+        return outputs.last_hidden_state
 
     def generate(
         self,

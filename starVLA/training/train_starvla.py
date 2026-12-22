@@ -63,6 +63,9 @@ def _get_state_dict(accelerator, model):
     if accelerator.distributed_type == DistributedType.FSDP:
         # Every shard owner participates in reconstructing the export on rank zero.
         return accelerator.get_state_dict(model)
+    ds_plugin = getattr(getattr(accelerator, "state", None), "deepspeed_plugin", None)
+    if accelerator.distributed_type == DistributedType.DEEPSPEED and getattr(ds_plugin, "zero_stage", None) == 3:
+        return accelerator.get_state_dict(model)
     if not accelerator.is_main_process:
         return None
     if os.environ.get("STARVLA_DISABLE_DEEPSPEED") == "1":
@@ -321,7 +324,7 @@ class VLATrainer(TrainerUtils):
             elif save_format == "pt":
                 torch.save(state_dict, checkpoint_path + "_pytorch_model.pt")
             else:
-                raise ValueError(f"Unsupported save_format {save_format!r}. Expected pt or safetensors.")
+                raise ValueError(f"Unsupported save_format `{save_format}`. Expected `pt` or `safetensors`.")
 
             summary_data = {"steps": self.completed_steps}
             with open(os.path.join(self.config.output_dir, "summary.jsonl"), "a") as f:
@@ -484,7 +487,7 @@ class VLATrainer(TrainerUtils):
 
 
     def _materialize_qwen_moe_ep_state_dict(self, state_dict):
-        raw_model = self.accelerator.unwrap_model(self.model)
+        raw_model = _unwrap_model(self.accelerator, self.model)
         qwen_interface = getattr(raw_model, "qwen_vl_interface", None)
         qwen_model = getattr(qwen_interface, "model", None)
         language_model = getattr(getattr(qwen_model, "model", None), "language_model", None)
@@ -502,16 +505,11 @@ class VLATrainer(TrainerUtils):
         if not ep_layers:
             return state_dict
 
-        rank = dist.get_rank()
         materialized = state_dict
-        if self.accelerator.is_main_process:
-            materialized = {
-                key: value
-                for key, value in state_dict.items()
-                if ".mlp.moe.deepspeed_moe." not in key
-            }
+        if self.accelerator.is_main_process and state_dict is not None:
+            materialized = {key: value for key, value in state_dict.items() if ".mlp.moe.deepspeed_moe." not in key}
 
-        for layer_idx, mlp, ds_moe in ep_layers:
+        for layer_idx, _mlp, ds_moe in ep_layers:
             ep_group = ds_moe.ep_group
             group_rank = dist.get_rank(group=ep_group)
             group_dst = dist.get_global_rank(ep_group, 0)

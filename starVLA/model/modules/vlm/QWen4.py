@@ -2,12 +2,26 @@
 
 import torch
 from torch import nn
-from transformers import AutoConfig, AutoModelForMultimodalLM, AutoProcessor
+from transformers import AutoConfig, AutoProcessor
+
+try:
+    from transformers import AutoModelForMultimodalLM
+except ImportError as _import_err:  # pragma: no cover
+    AutoModelForMultimodalLM = None
+    _QWEN4_IMPORT_ERROR = _import_err
+else:
+    _QWEN4_IMPORT_ERROR = None
 
 
 class Qwen4VLInterface(nn.Module):
     def __init__(self, config):
         super().__init__()
+        if AutoModelForMultimodalLM is None:
+            raise ImportError(
+                "AutoModelForMultimodalLM is not available in the installed `transformers` version. "
+                "Install a Transformers build that supports `qwen4_moe`. "
+                f"Original import error: {_QWEN4_IMPORT_ERROR}"
+            )
         backbone = config.framework.qwenvl
         path = backbone.base_vlm
         hf_config = AutoConfig.from_pretrained(path)
@@ -24,7 +38,8 @@ class Qwen4VLInterface(nn.Module):
         self.model.config.hidden_size = self.model.config.text_config.hidden_size
         self.processor = AutoProcessor.from_pretrained(path, trust_remote_code=True)
         self.processor.tokenizer.padding_side = "left"
-        self.prompt_template = config.datasets.vla_data.get("CoT_prompt", "{instruction}")
+        vla_data = getattr(getattr(config, "datasets", None), "vla_data", None)
+        self.prompt_template = vla_data.get("CoT_prompt", "{instruction}") if vla_data is not None else "{instruction}"
 
     def build_qwenvl_inputs(self, images, instructions, solutions=None):
         conversations = []

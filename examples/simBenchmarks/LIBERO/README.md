@@ -145,6 +145,6 @@ bash examples/simBenchmarks/LIBERO/train_files/run_libero_train.sh
 ```
 ⚠️ **Note:** Please ensure that you specify the correct path in `examples/simBenchmarks/LIBERO/train_files/run_libero_train.sh`
 
-### Train Qwen4-OFT on all four LIBERO suites
+### Train MoE backbones on all four LIBERO suites (starMoE)
 
-The starMoE extension pairs the Qwen4 MoE backbone with a continuous action head and trains on the four-suite LIBERO mixture. [starMoE training guide](../../modelExtensions/starMoE/README.md#train-qwen4-oft-on-libero)
+The starMoE extension pairs MoE vision-language backbones (Qwen3-VL-MoE and Qwen4-MoE) with the continuous `QwenOFT` action head on the four-suite LIBERO mixture. [starMoE guide](../../modelExtensions/starMoE/README.md)

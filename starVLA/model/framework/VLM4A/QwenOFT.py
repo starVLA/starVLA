@@ -140,7 +140,8 @@ class Qwenvl_OFT(baseframework):
         # only ever read `action_horizon` here.
         self.action_horizon = int(self.config.framework.action_model.action_horizon)
         self.chunk_len = self.action_horizon
-        image_size = self.config.datasets.vla_data.get("obs_image_size")
+        vla_data = getattr(getattr(self.config, "datasets", None), "vla_data", None)
+        image_size = vla_data.get("obs_image_size") if vla_data is not None else None
         if isinstance(image_size, int):
             image_size = (image_size, image_size)
         self.obs_image_size = tuple(image_size) if image_size else None
@@ -177,8 +178,11 @@ class Qwenvl_OFT(baseframework):
                 )
             else:
                 inputs = vlm.build_qwenvl_inputs(images=images, instructions=instructions)
-                output = vlm(**inputs, output_attentions=False, output_hidden_states=True, return_dict=True)
-                hidden = output.hidden_states[-1]
+                if hasattr(vlm, "forward_last_hidden_state"):
+                    hidden = vlm.forward_last_hidden_state(**inputs)
+                else:
+                    output = vlm(**inputs, output_attentions=False, output_hidden_states=True, return_dict=True)
+                    hidden = output.hidden_states[-1]
                 queries = self._gather_action_token_embeddings(hidden, inputs["input_ids"], self.action_token_id)
         with torch.autocast("cuda", enabled=False):
             return self.action_model(queries.to(dtype=next(self.action_model.parameters()).dtype))
