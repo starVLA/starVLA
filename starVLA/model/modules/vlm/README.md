@@ -28,8 +28,9 @@ vlm = get_vlm_model(config)  # Dispatches on config.framework.qwenvl.base_vlm
 | File | Class | Supported Models |
 |------|------|-----------|
 | `QWen2_5.py` | `_QWen_VL_Interface` | Qwen2.5-VL series |
-| `QWen3.py` | `_QWen3_VL_Interface` | Qwen3-VL series |
+| `QWen3.py` | `_QWen3_VL_Interface` | Qwen3-VL series (dense & MoE) |
 | `QWen3_5.py` | `_QWen3_5_VL_Interface` | Qwen3.5-VL series |
+| `QWen4.py` | `Qwen4VLInterface` | Qwen4-MoE series (`qwen4_moe`) |
 | `Florence2.py` | `_Florence_Interface` | Florence-2 series |
 | `Gemma4.py` | `_Gemma4_VL_Interface` | Gemma-4 (E2B, etc.) |
 | `Molmo2.py` | `_Molmo2_VL_Interface` | AllenAI Molmo2 (4B / 8B / O-7B / VideoPoint-4B) |

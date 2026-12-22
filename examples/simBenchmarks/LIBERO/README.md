@@ -144,3 +144,7 @@ Please run the following command to start training:
 bash examples/simBenchmarks/LIBERO/train_files/run_libero_train.sh
 ```
 ⚠️ **Note:** Please ensure that you specify the correct path in `examples/simBenchmarks/LIBERO/train_files/run_libero_train.sh`
+
+### Train MoE backbones on all four LIBERO suites (starMoE)
+
+The starMoE extension pairs MoE vision-language backbones (Qwen3-VL-MoE and Qwen4-MoE) with the continuous `QwenOFT` action head on the four-suite LIBERO mixture. [starMoE guide](../../modelExtensions/starMoE/README.md)

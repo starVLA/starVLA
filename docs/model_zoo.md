@@ -66,3 +66,13 @@ upstream releases; they were not trained or benchmarked by this integration.
 | λ₀ SIMPLE | Six task-specific models | [Hugging Face](https://huggingface.co/lambda-humanoid/lambda0-simple-checkpoints) |
 | λ₀ HUMANO joint | All-in-one model | [Hugging Face](https://huggingface.co/lambda-humanoid/lambda0-humano100-100k) |
 | λ₀ HUMANO per-suite | Suite-specific models | [Hugging Face](https://huggingface.co/lambda-humanoid/lambda0-humano-checkpoints) |
+
+## starMoE
+
+MoE vision-language policies trained with `QwenOFT`. See [examples/modelExtensions/starMoE/README.md](../examples/modelExtensions/starMoE/README.md) for restore, evaluation, and training instructions.
+
+| Model | Description | Benchmark Result | Link |
+| --- | --- | --- | --- |
+| **Qwen4-35B-A3B-OFT-LIBERO** | `QwenOFT` trained on `libero_all` (step 4k) | **96.90%** | [🤗 Hugging Face](https://huggingface.co/shareRUA/qwen4-35b-a3b-oft-libero) |
+| **Qwen3-VL-30B-A3B-OFT-LIBERO** | `QwenOFT` trained on `libero_all` (step 50k) | **95.70%** | [🤗 Hugging Face](https://huggingface.co/StarVLA/Qwen3-VL-30B-A3B-OFT-LIBERO) |
+| **Qwen3-VL-30B-A3B-OFT-Bridge-RT1** | `QwenOFT` trained on `bridge_rt_1` (step 40k) | **47.92%** | [🤗 Hugging Face](https://huggingface.co/StarVLA/Qwen3-VL-30B-A3B-OFT-Bridge-RT1) |

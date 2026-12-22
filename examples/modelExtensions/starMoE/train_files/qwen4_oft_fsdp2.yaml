@@ -1,0 +1,13 @@
+compute_environment: LOCAL_MACHINE
+distributed_type: FSDP
+num_machines: 1
+num_processes: 2
+mixed_precision: "no"
+fsdp_config:
+  fsdp_version: 2
+  fsdp_auto_wrap_policy: TRANSFORMER_BASED_WRAP
+  fsdp_transformer_layer_cls_to_wrap: Qwen4MoeTextDecoderLayer,Qwen4MoeVisionBlock,Qwen4MoeTextNGramEmbedding,MLPResNet
+  fsdp_offload_params: true
+  fsdp_reshard_after_forward: true
+  fsdp_cpu_ram_efficient_loading: false
+  fsdp_state_dict_type: FULL_STATE_DICT

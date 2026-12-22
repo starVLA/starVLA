@@ -1,12 +1,18 @@
 def get_vlm_model(config):
+    qwenvl = config.framework.qwenvl
+    model_type = getattr(qwenvl, "model_type", None)
+    # HF export directories may have no architecture name in their path.
+    vlm_name = "Qwen3.5" if model_type == "qwen3_5" else qwenvl.base_vlm
 
-    vlm_name = config.framework.qwenvl.base_vlm
+    if model_type == "qwen4_moe" or "qwen4" in vlm_name.lower():
+        from .QWen4 import Qwen4VLInterface
 
+        return Qwen4VLInterface(config)
     if "Qwen2.5-VL" in vlm_name or "nora" in vlm_name.lower():  # temp for some ckpt
         from .QWen2_5 import _QWen_VL_Interface
 
         return _QWen_VL_Interface(config)
-    elif "Qwen3-VL" in vlm_name:
+    elif model_type in {"qwen3_vl", "qwen3_vl_moe"} or "Qwen3-VL" in vlm_name:
         from .QWen3 import _QWen3_VL_Interface
 
         return _QWen3_VL_Interface(config)

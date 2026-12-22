@@ -1,0 +1,51 @@
+run_id: qwen3_moe_oft_libero
+run_root_dir: playground/Checkpoints
+seed: 42
+is_debug: false
+wandb_project: starVLA_Libero
+wandb_entity: null
+
+framework:
+  name: QwenOFT
+  qwenvl:
+    model_type: qwen3_vl_moe
+    base_vlm: ${oc.env:QWEN3_MOE_MODEL,Qwen/Qwen3-VL-30B-A3B-Instruct}
+    attn_implementation: sdpa
+    moe_ep_size: 4
+  action_model:
+    action_model_type: MLP
+    action_dim: 7
+    action_horizon: 8
+
+datasets:
+  vla_data:
+    dataset_py: lerobot_datasets
+    data_root_dir: ${oc.env:LIBERO_DATA_ROOT,playground/Datasets/LEROBOT_LIBERO_DATA}
+    data_mix: libero_all
+    video_backend: torchvision_av
+    per_device_batch_size: 1
+    CoT_prompt: "Your task is {instruction}. To identify the key objects for your task. Locate their bounding boxes in [x1,y1,x2,y2] format."
+
+trainer:
+  max_train_steps: 100000
+  num_warmup_steps: 5000
+  gradient_checkpointing: true
+  learning_rate:
+    base: 2.5e-5
+    qwen_vl_interface: 1.0e-5
+    action_model: 1.0e-4
+  lr_scheduler_type: cosine_with_min_lr
+  scheduler_specific_kwargs:
+    min_lr: 1.0e-6
+  freeze_modules: null
+  optimizer:
+    name: AdamW
+    betas: [0.9, 0.95]
+    eps: 1.0e-8
+    weight_decay: 1.0e-8
+  gradient_clipping: 1.0
+  gradient_accumulation_steps: 1
+  logging_frequency: 1
+  eval_interval: 999999
+  save_interval: 10000
+  save_format: pt

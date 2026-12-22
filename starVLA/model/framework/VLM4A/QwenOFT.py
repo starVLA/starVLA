@@ -74,7 +74,7 @@ class QwenOFTDefaultConfig:
     # --- Registry identifier (must match @FRAMEWORK_REGISTRY.register) ---
     name: str = "QwenOFT"
 
-    # === VLM backbone (Qwen2.5-VL / Qwen3-VL) ===
+    # === Qwen vision-language backbone ===
     qwenvl: dict = field(
         default_factory=lambda: {
             # Path to base VLM checkpoint (local or HF hub id)
@@ -107,7 +107,7 @@ class Qwenvl_OFT(baseframework):
     Multimodal vision-language-action model (OFT variant).
 
     Components:
-      - Qwen2.5-VL / Qwen3-VL backbone for fused language/vision token embeddings
+      - Qwen vision-language backbone for fused language and image features
       - Action special token injected into the VLM sequence
       - MLP regression head over action token hidden states (L1 loss)
 
@@ -140,10 +140,52 @@ class Qwenvl_OFT(baseframework):
         # only ever read `action_horizon` here.
         self.action_horizon = int(self.config.framework.action_model.action_horizon)
         self.chunk_len = self.action_horizon
+        vla_data = getattr(getattr(self.config, "datasets", None), "vla_data", None)
+        image_size = vla_data.get("obs_image_size") if vla_data is not None else None
+        if isinstance(image_size, int):
+            image_size = (image_size, image_size)
+        self.obs_image_size = tuple(image_size) if image_size else None
         # self.hidden_dim = config.framework.action_model.action_hidden_dim
 
-        self.action_token = "🔍"  # TODO also can add spacail token to Qwen, but too complex
-        self.action_token_id = self.qwen_vl_interface.processor.tokenizer("🔍", add_special_tokens=False)["input_ids"][0]
+        action_token = self.config.framework.get("action_token")
+        self.action_token = action_token if action_token is not None else "🔍"
+        tokenizer = self.qwen_vl_interface.processor.tokenizer
+        token_ids = tokenizer(self.action_token, add_special_tokens=False)["input_ids"]
+        if action_token is not None:
+            repeated = tokenizer(action_token * self.chunk_len, add_special_tokens=False)["input_ids"]
+            if len(token_ids) != 1 or repeated != token_ids * self.chunk_len:
+                raise ValueError("framework.action_token must encode as one token per action position")
+        self.action_token_id = token_ids[0]
+
+    def get_input_embeddings(self):
+        return self.qwen_vl_interface.model.get_input_embeddings()
+
+    def get_output_embeddings(self):
+        return self.qwen_vl_interface.model.get_output_embeddings()
+
+    def _predict_action_chunk(self, images, instructions):
+        slots = self.action_token * self.chunk_len
+        suffix = f" Please predict the next {self.chunk_len} robot actions: <action>{slots}<action>."
+        instructions = [instruction + suffix for instruction in instructions]
+        vlm = self.qwen_vl_interface
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            if hasattr(vlm, "iter_action_features"):
+                queries = torch.cat(
+                    [
+                        self._gather_action_token_embeddings(hidden, ids, self.action_token_id)
+                        for ids, hidden in vlm.iter_action_features(images, instructions)
+                    ]
+                )
+            else:
+                inputs = vlm.build_qwenvl_inputs(images=images, instructions=instructions)
+                if hasattr(vlm, "forward_last_hidden_state"):
+                    hidden = vlm.forward_last_hidden_state(**inputs)
+                else:
+                    output = vlm(**inputs, output_attentions=False, output_hidden_states=True, return_dict=True)
+                    hidden = output.hidden_states[-1]
+                queries = self._gather_action_token_embeddings(hidden, inputs["input_ids"], self.action_token_id)
+        with torch.autocast("cuda", enabled=False):
+            return self.action_model(queries.to(dtype=next(self.action_model.parameters()).dtype))
 
     def forward(
         self,
@@ -184,47 +226,14 @@ class Qwenvl_OFT(baseframework):
             self.add_discretized_state_to_instruction(instructions, state) if state is not None else instructions
         )
 
-        # step 0: add special action token to instruction
-        action_tokens = (
-            self.action_token * self.chunk_len
-        )  # can't add " " between two tokens, otherwise will be tokenized to multiple tokens
-        prompt_suffix = f" Please predict the next {self.chunk_len} robot actions: <action>{action_tokens}<action>."
-        instructions = [instruction + prompt_suffix for instruction in instructions]
-
-        # Step 1: QWenVL input format
-        qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(images=batch_images, instructions=instructions)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            qwenvl_outputs = self.qwen_vl_interface(
-                **qwen_inputs,
-                output_attentions=False,
-                output_hidden_states=True,
-                return_dict=True,
-            )
-            # last_hidden_state: [B, seq_len, H]
-            last_hidden = qwenvl_outputs.hidden_states[-1]  # [B, L, H]
-
-        # Step 4: Action Expert Forward and Loss
-        with torch.autocast("cuda", dtype=torch.float32):
-            # Extract action token embeddings as action prediction queries
-            input_ids = qwen_inputs.get("input_ids", None)
-            action_queries = self._gather_action_token_embeddings(
-                last_hidden, input_ids, action_token_id=self.action_token_id
-            )  # [B, chunk_len, H]
-            pred_actions = self.action_model.predict_action(action_queries)  # (B, chunk_len, action_dim)
-
-            # Label alignment: take the last chunk_len segment
-            actions = torch.tensor(
-                np.array(actions), device=pred_actions.device, dtype=pred_actions.dtype
-            )  # [B, T_full, action_dim]
-            actions_target = actions[:, -self.action_horizon :, :]  # (B, action_horizon, action_dim)
-
-            action_mask = None
-            if action_masks[0] is not None:
-                action_mask = torch.as_tensor(
-                    np.asarray(action_masks), device=pred_actions.device, dtype=torch.bool
-                )[:, -self.action_horizon :, :]
-            action_loss = masked_l1_loss(pred_actions, actions_target, action_mask)
-
+        pred_actions = self._predict_action_chunk(batch_images, instructions)
+        target = torch.as_tensor(np.asarray(actions), device=pred_actions.device, dtype=pred_actions.dtype)
+        actions_target = target[:, -self.action_horizon :, :]
+        action_mask = None
+        if action_masks[0] is not None:
+            action_mask = torch.as_tensor(np.asarray(action_masks), device=pred_actions.device, dtype=torch.bool)
+            action_mask = action_mask[:, -self.action_horizon :, :]
+        action_loss = masked_l1_loss(pred_actions, actions_target, action_mask)
         return {"action_loss": action_loss}
 
     @torch.inference_mode()
@@ -257,39 +266,11 @@ class Qwenvl_OFT(baseframework):
             self.add_discretized_state_to_instruction(instructions, state) if state is not None else instructions
         )
 
-        train_obs_image_size = getattr(self.config.datasets.vla_data, "obs_image_size", None)
-        if train_obs_image_size:
-            batch_images = resize_images(batch_images, target_size=train_obs_image_size)
+        if self.obs_image_size:
+            batch_images = resize_images(batch_images, target_size=self.obs_image_size)
 
-        # step 0: add special action token to instruction
-        action_tokens = (
-            self.action_token * self.chunk_len
-        )  # can't add " " between two tokens, otherwise will be tokenized to multiple tokens
-        prompt_suffix = f" Please predict the next {self.chunk_len} robot actions: <action>{action_tokens}<action>."
-        instructions = [instruction + prompt_suffix for instruction in instructions]
-
-        # Step 1: QWenVL input format
-        qwen_inputs = self.qwen_vl_interface.build_qwenvl_inputs(images=batch_images, instructions=instructions)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            qwenvl_outputs = self.qwen_vl_interface(
-                **qwen_inputs,
-                output_attentions=False,
-                output_hidden_states=True,
-                return_dict=True,
-            )
-            # last_hidden_state: [B, seq_len, H]
-            last_hidden = qwenvl_outputs.hidden_states[-1]  # [B, L, H]
-
-        # Step 4: Action Expert Forward and Loss
-        with torch.autocast("cuda", dtype=torch.float32):
-            # Extract action token embeddings as action prediction queries
-            input_ids = qwen_inputs.get("input_ids", None)
-            action_queries = self._gather_action_token_embeddings(
-                last_hidden, input_ids, action_token_id=self.action_token_id
-            )  # [B, chunk_len, H]
-            pred_actions = self.action_model.predict_action(action_queries)  # (B, chunk_len, action_dim)
-
-        normalized_actions = pred_actions.detach().cpu().numpy()
+        pred_actions = self._predict_action_chunk(batch_images, instructions)
+        normalized_actions = pred_actions.detach().float().cpu().numpy()
         return {"normalized_actions": normalized_actions}
 
     def _gather_action_token_embeddings(
