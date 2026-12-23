@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../../.." && pwd)"
 cd "${REPO_ROOT}"
 
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}"
@@ -17,7 +17,7 @@ export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
 CONFIG_YAML="${CONFIG_YAML:-examples/simBenchmarks/LIBERO/train_files/openpi/pi0_libero_8gpu.yaml}"
 NUM_PROCESSES="${NUM_PROCESSES:-8}"
 DATA_ROOT="${DATA_ROOT:-data/starvla_lerobot_root/libero}"
-DATA_MIX="${DATA_MIX:-openpi_libero_all}"
+DATA_MIX="${DATA_MIX:-openpi_pi0_libero_all}"
 TOKENIZER_MODEL="${TOKENIZER_MODEL:-paligemma_tokenizer.model}"
 PRETRAINED_CHECKPOINT="${PRETRAINED_CHECKPOINT:-openpi_converted_protocol/pi0_base_starvla/fp32/model.safetensors}"
 RUN_ROOT_DIR="${RUN_ROOT_DIR:-outputs/starvla}"
@@ -47,7 +47,7 @@ accelerate launch \
   --datasets.vla_data.data_root_dir "${DATA_ROOT}" \
   --datasets.vla_data.data_mix "${DATA_MIX}" \
   --datasets.vla_data.include_state true \
-  --datasets.vla_data.action_mode delta \
+  --datasets.vla_data.action_mode rel \
   --datasets.vla_data.video_backend torchvision_av \
   --datasets.vla_data.per_device_batch_size "${PER_DEVICE_BATCH_SIZE}" \
   --datasets.vla_data.num_workers "${NUM_WORKERS}" \

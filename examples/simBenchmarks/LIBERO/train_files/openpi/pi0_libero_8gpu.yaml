@@ -25,9 +25,12 @@ datasets:
     dataset_py: lerobot_datasets
     include_state: true
     data_root_dir: data/starvla_lerobot_root/libero
-    data_mix: openpi_libero_all
+    data_mix: openpi_pi0_libero_all
     action_type: delta_qpos
-    action_mode: delta
+    # OpenPI's extra delta transform for PI0: the six EEF action dims minus the state at the start of the
+    # chunk, gripper unchanged. The eval client adds that state back, which does not undo `delta`.
+    action_mode: rel
+    action_mode_apply_keys: [action.x, action.y, action.z, action.roll, action.pitch, action.yaw]
     per_device_batch_size: 4
     num_workers: 4
     prefetch_factor: 2

@@ -84,7 +84,10 @@ Notes:
 ## Notes
 
 - `include_state=true` is required for PI0 and PI05.
-- PI0 uses `action_mode: delta`.
+- PI0 uses `data_mix: openpi_pi0_libero_all` (z-score statistics, 50-step action chunks) and
+  `action_mode: rel` on the six EEF dimensions. This is OpenPI's extra delta transform: each action
+  minus the state at the start of the chunk. StarVLA's `delta` mode is the step-to-step difference,
+  which the PI0 eval client does not decode.
 - PI05 uses `action_mode: abs` because the downloaded LeRobot LIBERO actions are
   already delta EEF actions.
 - Eval entrypoints live under `examples/simBenchmarks/LIBERO/eval_files/openpi`.
