@@ -13,8 +13,8 @@ set -euo pipefail
 
 # Resolve the directory this script lives in (eval_files/)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# starVLA root is three levels up: eval_files -> VLA-Arena -> examples -> starVLA
-STARVLA_HOME="${STARVLA_HOME:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
+# starVLA root is four levels up: eval_files -> VLA-Arena -> simBenchmarks -> examples -> starVLA
+STARVLA_HOME="${STARVLA_HOME:-$(cd "$SCRIPT_DIR/../../../.." && pwd)}"
 
 ###########################################################################################
 # === Configuration ===

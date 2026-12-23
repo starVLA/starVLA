@@ -3,7 +3,7 @@ set -euo pipefail
 
 echo "$(which python)"
 
-STARVLA_DIR="${STARVLA_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)}"
+STARVLA_DIR="${STARVLA_DIR:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
 sim_python="${sim_python:-python}"
 SimplerEnv_PATH="${SimplerEnv_PATH:-}"
 SIMPLER_ENV_LIB_DIR="${SIMPLER_ENV_LIB_DIR:-}"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STARVLA_DIR="${STARVLA_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)}"
+STARVLA_DIR="${STARVLA_DIR:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
 STARVLA_PYTHON="${STARVLA_PYTHON:-python}"
 CKPT="${1:-${CKPT:-Qwen/Qwen3-VL-4B-Instruct}}"
 GPU_IDS="${GPU_IDS:-${GPU_ID:-0}}"

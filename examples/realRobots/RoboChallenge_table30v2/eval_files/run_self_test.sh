@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Step-1 self-test: load checkpoint + dummy obs, no network.
 set -euo pipefail
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../../../.."
 
 CKPT="${CKPT:-./playground/Checkpoints/robochallenge_table30v2_qwenoft_shred_paper_100step/checkpoints/steps_100_pytorch_model.pt}"
 ROBOT_TAG="${ROBOT_TAG:-ur5}"

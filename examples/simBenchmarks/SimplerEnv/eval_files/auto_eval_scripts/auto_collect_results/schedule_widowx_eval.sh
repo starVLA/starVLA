@@ -18,7 +18,7 @@ set -uo pipefail
 
 DIR_GLOB=
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../../../.." && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../../../../.." && pwd)"
 
 # Parent directory holding all training experiments.
 ROOT_BASE="${ROOT_BASE:-$PROJECT_ROOT/results/Checkpoints}"
