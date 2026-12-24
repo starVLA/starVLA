@@ -3,7 +3,7 @@
 StarRUA extends StarVLA with supervised fine-tuning (SFT) for multi-turn robot control. Given a task, current camera views and feedback from earlier actions, a vision-language model learns to explain its next move and generate a command the robot can execute.
 
 > [!IMPORTANT]
-> To keep the codebase clean and focused, ongoing pure-RUA training and evaluation are now maintained in the standalone repository: **[rua-index/starRUA](https://github.com/rua-index/starRUA)**.
+> To keep the codebase clean and focused, ongoing pure-RUA training and evaluation are now maintained in a dedicated repository: **[rua-index/starRUA](https://github.com/rua-index/starRUA)**.
 
 <a name="training-and-evaluation-workflow"></a>
 
