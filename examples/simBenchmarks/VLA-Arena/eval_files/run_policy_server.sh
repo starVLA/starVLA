@@ -5,7 +5,7 @@ set -euo pipefail
 # Launches the starVLA WebSocket policy server for VLA-Arena evaluation.
 # Run this script first, then launch eval_vla_arena.sh in a separate terminal.
 
-STARVLA_DIR="${STARVLA_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)}"
+STARVLA_DIR="${STARVLA_DIR:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
 starVLA_python="${starVLA_python:-python}"
 your_ckpt="${your_ckpt:-/path/to/checkpoint.pt}"
 gpu_id="${gpu_id:-0}"

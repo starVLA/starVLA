@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 DEPLOY_DIR="$ROOT_DIR/examples/realRobots/UnitreeG1_WholeBody/step3_deployment"
 
 export PYTHONPATH="$ROOT_DIR:$DEPLOY_DIR:${PYTHONPATH:-}"

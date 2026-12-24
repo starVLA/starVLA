@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 export PYTHONPATH="$PWD"
 
 GPU_ID="${GPU_ID:-0}"

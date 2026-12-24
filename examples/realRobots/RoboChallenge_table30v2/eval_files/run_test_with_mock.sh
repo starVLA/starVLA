@@ -4,7 +4,7 @@
 #   * upstream repo cloned at $RC_REPO (default: ~/playground/Code/RoboChallengeInference)
 #   * mock_robot_server.py already running on 127.0.0.1:9098
 set -euo pipefail
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../../../.."
 
 CKPT="${CKPT:-./playground/Checkpoints/robochallenge_table30v2_qwenoft_shred_paper_100step/checkpoints/steps_100_pytorch_model.pt}"
 ROBOT_TAG="${ROBOT_TAG:-ur5}"

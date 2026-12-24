@@ -11,7 +11,7 @@ unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate gemma_vla
 
-cd "$(dirname "$0")/../.."   # cd into gemma-vla repo root
+cd "$(dirname "$0")/../../.."   # cd into gemma-vla repo root
 export PYTHONPATH="$PWD"
 
 GPU_ID="${GPU_ID:-1}"        # GPU 0 is busy on LFT-A6000-1; default to GPU 1

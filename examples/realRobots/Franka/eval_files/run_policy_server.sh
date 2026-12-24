@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STARVLA_DIR="${STARVLA_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)}"
+STARVLA_DIR="${STARVLA_DIR:-$(cd "$(dirname "$0")/../../../.." && pwd)}"
 star_vla_python="${star_vla_python:-python}"
 your_ckpt="${your_ckpt:-results/Checkpoints/Franka_QwenPI_qwen3/checkpoints/steps_50000_pytorch_model.pt}"
 gpu_id="${gpu_id:-0}"

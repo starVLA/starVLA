@@ -16,7 +16,7 @@ set -uo pipefail
 DIR_GLOB=0430*
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../../../.." && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../../../../.." && pwd)"
 
 ROOT_BASE="${ROOT_BASE:-$PROJECT_ROOT/results/Checkpoints}"
 DIR_GLOB="${DIR_GLOB:-0427_oxe_bridge_rt_1_QwenPI_v3}"
