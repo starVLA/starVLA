@@ -1,0 +1,37 @@
+backend: accelerate
+run_id: agentic_rollout_sft
+run_root_dir: playground/Checkpoints
+seed: 42
+wandb_project: starVLM
+wandb_entity: null
+
+framework:
+  name: StarRUA
+  qwenvl:
+    model_type: qwen3_5
+    base_vlm: ${oc.env:STARVLM_MODEL}
+    attn_implementation: sdpa
+    load_dtype: bfloat16
+
+datasets:
+  vlm_data:
+    dataset_py: agentic_rollout
+    dataset_use: ${oc.env:ROLLOUT_JSONL}
+    model_max_length: 32768
+    per_device_batch_size: 1
+    num_workers: 0
+
+trainer:
+  max_train_steps: 1
+  num_warmup_steps: 0
+  gradient_accumulation_steps: 2
+  gradient_checkpointing: true
+  mixed_precision: bf16
+  loss_scale: {vlm: 1.0}
+  learning_rate: {base: 1.0e-5}
+  optimizer: {betas: [0.9, 0.999], eps: 1.0e-8, weight_decay: 0.01}
+  lr_scheduler_type: cosine
+  scheduler_specific_kwargs: {}
+  gradient_clipping: 1.0
+  logging_frequency: 1
+  save_interval: 100

@@ -238,6 +238,9 @@ wandb/*
 */**/*.md
 */*.md
 !examples/**/README.md
+!starRUA/**/README.md
+!starRUA/train_files/SEQUENCE_PARALLEL.md
+!starRUA/train_files/THROUGHPUT.md
 
 # Whitelist specific docs that should be tracked
 !.github/PULL_REQUEST_TEMPLATE.md

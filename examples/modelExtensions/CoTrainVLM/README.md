@@ -3,6 +3,8 @@
 
 This guide outlines the process for integrating VLM (Vision-Language Model) data to co-train the StarVLA (Vision-Language-Action) framework, enhancing its general visual and language understanding.
 
+StarRUA provides SFT on multi-turn robot trajectories. Its training guide includes a Qwen3.5-9B example and a sequence-parallel recipe for long rollouts. [StarRUA training guide](../../../starRUA/README.md) · [Long-trajectory training](../../../starRUA/train_files/SEQUENCE_PARALLEL.md)
+
 ---
 
 ### 📦 1. Multi-Modal Data Preparation

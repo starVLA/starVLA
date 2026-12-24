@@ -183,6 +183,8 @@ Achieve **state-of-the-art (SOTA) performance** on a variety of benchmarks, as f
 
 > **📖 New to StarVLA?** Check out our step-by-step [**Quick Start Guide**](docs/starVLA_guideline.md) — a complete walkthrough from installation to training to evaluation using the LIBERO benchmark.
 
+> **🤖 Robot-Use Agents (RUA):** [**StarRUA**](starRUA/README.md) extends StarVLA with multi-turn trajectory SFT, evaluation, and sequence-parallel recipes for open VLMs (`Qwen3.5` / `Qwen4`).
+
 > **🧩 MoE Backbones:** [**starMoE**](examples/modelExtensions/starMoE/README.md) provides Qwen3-VL-MoE checkpoints and MoE training recipes for `QwenOFT`.
 
 ---

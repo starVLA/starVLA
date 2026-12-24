@@ -65,10 +65,14 @@ class _QWen3_5_VL_Interface(nn.Module):
                 print("[WARNING] flash_attn not installed, falling back to sdpa")
                 attn_implementation = "sdpa"
 
+        load_dtypes = {"bfloat16": torch.bfloat16, "float32": torch.float32}
+        load_dtype = qwenvl_config.get("load_dtype", "bfloat16")
+        if load_dtype not in load_dtypes:
+            raise ValueError(f"Unsupported Qwen3.5 load_dtype {load_dtype!r}. Choose from {tuple(load_dtypes)}")
         model = Qwen3_5ForConditionalGeneration.from_pretrained(
             model_id,
             attn_implementation=attn_implementation,
-            torch_dtype=torch.bfloat16,
+            torch_dtype=load_dtypes[load_dtype],
         )
         processor = AutoProcessor.from_pretrained(model_id)
         processor.tokenizer.padding_side = "left"

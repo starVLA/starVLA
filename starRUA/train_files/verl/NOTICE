@@ -1,0 +1,8 @@
+The changes in qwen35-sft.patch adapt SFT code from verl and PEAR.
+Copyright 2023-2024 Bytedance Ltd. and/or its affiliates.
+Copyright contributors to the PEAR project.
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The changes cover Qwen3.5 packed inputs, vision sequence parallelism,
+model initialization and activation offload in the upstream verl revision
+selected in install.sh.

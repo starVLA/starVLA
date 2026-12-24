@@ -1,0 +1,1428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StarRUA — Multi-turn Trajectory SFT &amp; RUA Data Scaling</title>
+<style>
+:root{
+  --paper:#FFFFFF;
+  --paper-tint:#F8FAFC;
+  --paper-blue:#EFF6FF;
+  --paper-card:#FFFFFF;
+  --ink:#0F172A;
+  --ink-mid:#334155;
+  --ink-muted:#64748B;
+  --rule:#E2E8F0;
+  --rule-strong:#CBD5E1;
+  --navy:#2563EB;
+  --navy-deep:#1E3A8A;
+  --steel:#3B82F6;
+  --ochre:#0D9488;
+  --coral:#F97316;
+  --sage:#0D9488;
+  --display:-apple-system,BlinkMacSystemFont,"SF Pro Display","Inter","Segoe UI",Helvetica,Arial,sans-serif;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",Helvetica,Arial,sans-serif;
+  --mono:"SF Mono",ui-monospace,Menlo,Monaco,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{
+  margin:0;padding:0;background:#EEF2F7;color:var(--ink);
+  font-family:var(--sans);-webkit-font-smoothing:antialiased;
+  font-feature-settings:"tnum" 1;
+}
+body.interactive{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:18px}
+body.record{width:1200px;height:675px;overflow:hidden;background:var(--paper)}
+
+.shell{width:1200px;max-width:100%}
+body.record .shell{width:1200px;height:675px}
+
+.stage{
+  position:relative;
+  width:1200px;height:675px;overflow:hidden;
+  background:
+    radial-gradient(640px 360px at 94% 4%, rgba(37,99,235,.055), transparent 65%),
+    radial-gradient(520px 300px at 4% 96%, rgba(13,148,136,.045), transparent 65%),
+    var(--paper);
+  border-radius:12px;border:1px solid var(--rule);
+  box-shadow:0 18px 44px rgba(15,23,42,.08);
+}
+body.record .stage{border-radius:0;border:none;box-shadow:none}
+
+/* Subtle engineering blueprint dot grid (StarVLA / StarRUA theme) */
+.stage::before{
+  content:"";position:absolute;inset:0;
+  background-image:radial-gradient(rgba(37,99,235,.09) 0.9px, transparent 0.9px);
+  background-size:26px 26px;pointer-events:none;
+}
+
+/* StarVLA -> RUA gradient top accent bar */
+.top-edge{
+  position:absolute;top:0;left:0;right:0;height:4px;z-index:25;
+  background:linear-gradient(90deg, #1E3A8A 0%, #2563EB 54%, #0D9488 100%);
+}
+.top-progress{
+  position:absolute;top:4px;left:0;right:0;height:2px;background:rgba(226,232,240,.85);z-index:25;
+}
+.top-progress i{
+  display:block;height:100%;width:0%;
+  background:linear-gradient(90deg, #2563EB 0%, #14B8A6 100%);
+}
+
+/* Clean StarVLA / StarRUA top navigation strip */
+.topbar{
+  position:relative;z-index:10;height:48px;padding:6px 56px 0;
+  display:flex;align-items:center;justify-content:space-between;
+}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-mark{
+  width:22px;height:22px;border-radius:6px;
+  background:linear-gradient(135deg, #2563EB 0%, #0D9488 100%);
+  display:flex;align-items:center;justify-content:center;color:#FFFFFF;
+  box-shadow:0 2px 6px rgba(37,99,235,.24);
+}
+.brand-name{font-size:15.5px;font-weight:800;letter-spacing:-.02em;color:var(--ink)}
+.brand-sub{
+  font-family:var(--mono);font-size:10.5px;font-weight:600;color:var(--ink-muted);
+  padding-left:10px;border-left:1px solid var(--rule-strong);
+}
+
+.chapters{display:flex;gap:22px;align-items:center}
+.chap{
+  position:relative;
+  display:inline-flex;align-items:center;gap:6px;padding:6px 0;
+  font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.02em;
+  color:var(--ink-muted);cursor:pointer;white-space:nowrap;
+}
+.chap .num{color:#94A3B8;font-weight:700}
+.chap.active{color:var(--ink);font-weight:700}
+.chap.active .num{color:var(--navy)}
+.chap.active::after{
+  content:"";position:absolute;left:0;right:0;bottom:0;height:2.5px;border-radius:2px;
+  background:linear-gradient(90deg, #2563EB, #0D9488);
+}
+.chap.done{color:var(--navy-deep)}
+.chap.done .num{color:var(--sage)}
+
+/* Main SVG Stage (1200 x 627 below minimal topbar) */
+.canvas-wrap{position:relative;z-index:5;width:1200px;height:627px}
+.scene-svg{position:absolute;inset:0;width:1200px;height:627px;display:block;overflow:visible}
+
+.serif{font-family:var(--display);font-weight:800}
+.ui{font-family:var(--sans)}
+.mono{font-family:var(--mono)}
+
+/* Interactive 4-theme switcher dock + playback strip (hidden during ?record=1 GIF export) */
+.theme-dock{
+  margin-top:12px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;
+}
+body.record .theme-dock, body.record .ctrl-bar{display:none}
+.tbtn{
+  position:relative;overflow:hidden;text-align:left;
+  padding:11px 14px 13px;border-radius:10px;
+  border:1px solid var(--rule);background:#FFFFFF;color:var(--ink);
+  cursor:pointer;transition:border-color .18s, background .18s, transform .15s, box-shadow .18s;
+}
+.tbtn:hover{border-color:#93C5FD;background:#F8FAFC}
+.tbtn.active{
+  border-color:var(--navy);background:var(--paper-blue);
+  box-shadow:0 6px 18px rgba(37,99,235,.10);
+}
+.tbtn-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+.tbtn-num{
+  font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.04em;
+  color:var(--ink-muted);
+}
+.tbtn.active .tbtn-num{color:var(--navy)}
+.tbtn.done .tbtn-num{color:var(--sage)}
+.tbtn-tag{
+  font-family:var(--mono);font-size:9.5px;font-weight:600;color:var(--ink-muted);
+}
+.tbtn.active .tbtn-tag{color:var(--navy)}
+.tbtn-title{font-family:var(--sans);font-size:13.5px;font-weight:750;color:var(--ink);line-height:1.25}
+.tbtn-sub{font-family:var(--sans);font-size:11.5px;color:var(--ink-muted);margin-top:2px;line-height:1.25}
+.tbtn-prog{
+  position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(226,232,240,.85);
+}
+.tbtn-prog i{display:block;height:100%;width:0%;background:linear-gradient(90deg, #2563EB, #0D9488)}
+.tbtn.done .tbtn-prog i{width:100%;background:var(--sage);opacity:.45}
+
+.ctrl-bar{
+  margin-top:9px;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:8px 13px;border-radius:10px;background:#FFFFFF;border:1px solid var(--rule);
+}
+.ctrl-left{display:flex;align-items:center;gap:7px}
+.cbtn{
+  font-family:var(--sans);font-size:12px;font-weight:650;padding:5px 11px;border-radius:7px;
+  border:1px solid var(--rule-strong);background:#F8FAFC;color:var(--ink);cursor:pointer;white-space:nowrap;
+}
+.cbtn:hover{border-color:var(--navy);color:var(--navy)}
+.cbtn.pri{background:var(--navy);border-color:var(--navy);color:#FFFFFF}
+.cbtn.on{border-color:var(--sage);color:var(--sage);background:#F0FDFA}
+.scrubber{flex:1;accent-color:var(--navy);cursor:pointer}
+.time-lbl{font-family:var(--mono);font-size:11px;font-weight:600;color:var(--ink-muted);min-width:86px;text-align:right}
+</style>
+</head>
+<body class="interactive">
+<div class="shell">
+  <div class="stage" id="stage" role="img" aria-label="StarRUA Editorial Overview: Multi-turn SFT teaches an open VLM to control a robot arm, toy LIBERO quick start in 5 GPU-hours, five-way OOD transfer with VLM QA retention, and RUA data scaling from 4.1K to 113.7K trajectories.">
+    <div class="top-edge"></div>
+    <div class="top-progress"><i id="stageProgFill"></i></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2l2.6 6.4L21 11l-6.4 2.6L12 20l-2.6-6.4L3 11l6.4-2.6z"/>
+          </svg>
+        </div>
+        <span class="brand-name">StarRUA</span>
+        <span class="brand-sub">A Big Bet on SFT</span>
+      </div>
+      <nav class="chapters">
+        <div class="chap" data-act="0" onclick="jumpAct(0)"><span class="num">01</span>Overview</div>
+        <div class="chap" data-act="1" onclick="jumpAct(1)"><span class="num">02</span>Toy Quick Start</div>
+        <div class="chap" data-act="2" onclick="jumpAct(2)"><span class="num">03</span>Evaluation</div>
+        <div class="chap" data-act="3" onclick="jumpAct(3)"><span class="num">04</span>Data Scaling</div>
+      </nav>
+    </header>
+
+    <div class="canvas-wrap">
+      <svg class="scene-svg" id="mainSvg" viewBox="0 0 1200 627" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="gBrandDark" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#0F172A"/>
+            <stop offset="100%" stop-color="#1E3A8A"/>
+          </linearGradient>
+          <linearGradient id="gBrandAccent" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#2563EB"/>
+            <stop offset="100%" stop-color="#0D9488"/>
+          </linearGradient>
+          <linearGradient id="gLossFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#2563EB" stop-opacity="0.16"/>
+            <stop offset="100%" stop-color="#2563EB" stop-opacity="0.01"/>
+          </linearGradient>
+          <linearGradient id="gScaleFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#2563EB" stop-opacity="0.13"/>
+            <stop offset="100%" stop-color="#0D9488" stop-opacity="0.008"/>
+          </linearGradient>
+          <clipPath id="clipLoss"><rect id="lossClipRect" x="0" y="0" width="0" height="190"/></clipPath>
+          <clipPath id="clipScale"><rect id="scaleClipRect" x="0" y="0" width="0" height="290"/></clipPath>
+          <clipPath id="clipRob1"><rect x="736" y="148" width="408" height="312" rx="8"/></clipPath>
+          <marker id="arrNavy" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M1.5 1.5 L10.5 6 L1.5 10.5 Z" fill="#2563EB"/>
+          </marker>
+          <marker id="arrSage" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M1.5 1.5 L10.5 6 L1.5 10.5 Z" fill="#0D9488"/>
+          </marker>
+          <marker id="arrOchre" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M1.5 1.5 L10.5 6 L1.5 10.5 Z" fill="#2563EB"/>
+          </marker>
+          <marker id="arrMuted" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="5.5" markerHeight="5.5" orient="auto">
+            <path d="M1.5 1.5 L10.5 6 L1.5 10.5 Z" fill="#94A3B8"/>
+          </marker>
+        </defs>
+
+        <!-- ======================================================================
+             SCENE 1 (0.0s – 4.4s): MULTI-TURN SFT TEACHES AN OPEN VLM ROBOT CONTROL
+             Clean monograph header + open VLM lattice + trajectory strip + live robot arm
+             ====================================================================== -->
+        <g id="act0" opacity="1">
+          <!-- Editorial Header -->
+          <g id="a1-head">
+            <text x="56" y="24" class="mono" font-size="11" font-weight="700" fill="#2563EB" letter-spacing="1.6">01 / OVERVIEW</text>
+            <line x1="56" y1="34" x2="1144" y2="34" stroke="#E2E8F0" stroke-width="1"/>
+            <rect x="56" y="32.6" width="68" height="2.8" rx="1.4" fill="url(#gBrandAccent)"/>
+            <text x="56" y="75" class="serif" font-size="31" font-weight="700" fill="#0F172A" letter-spacing="-0.4">Multi-turn SFT teaches an open VLM to control a robot arm</text>
+            <text x="56" y="101" class="ui" font-size="14" font-weight="400" fill="#475569">No custom action head: the model reads camera views and outputs reasoning plus robot commands.</text>
+          </g>
+
+          <!-- LEFT: Open-Source VLM (subtle monograph inset, zero neon shadows) -->
+          <g id="a1-left">
+            <rect x="56" y="148" width="326" height="398" rx="6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+            <text x="76" y="176" class="mono" font-size="10.8" font-weight="700" fill="#2563EB" letter-spacing="1.1">OPEN-SOURCE VLM</text>
+            <text x="362" y="176" class="mono" font-size="10.5" font-weight="600" fill="#64748B" text-anchor="end">Qwen3.5 / Qwen4</text>
+            <line x1="76" y1="188" x2="362" y2="188" stroke="#E2E8F0" stroke-width="1"/>
+
+            <!-- Minimal animated neural lattice -->
+            <g transform="translate(219,290)">
+              <circle id="vlmRing1" cx="0" cy="0" r="64" fill="none" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="5 5"/>
+              <circle cx="0" cy="0" r="46" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.5"/>
+              <g stroke="#3B82F6" stroke-width="1.4" opacity="0.65">
+                <line x1="-22" y1="-15" x2="0" y2="-23"/><line x1="-22" y1="-15" x2="0" y2="0"/><line x1="-22" y1="-15" x2="0" y2="23"/>
+                <line x1="-22" y1="15" x2="0" y2="-23"/><line x1="-22" y1="15" x2="0" y2="0"/><line x1="-22" y1="15" x2="0" y2="23"/>
+                <line x1="0" y1="-23" x2="22" y2="-12"/><line x1="0" y1="0" x2="22" y2="-12"/><line x1="0" y1="0" x2="22" y2="13"/>
+                <line x1="0" y1="23" x2="22" y2="13"/>
+              </g>
+              <circle cx="-22" cy="-15" r="4.5" fill="#2563EB"/>
+              <circle cx="-22" cy="15" r="4.5" fill="#2563EB"/>
+              <circle cx="0" cy="-23" r="5" fill="#3B82F6"/>
+              <circle id="vlmN2" cx="0" cy="0" r="6" fill="#2563EB"/>
+              <circle cx="0" cy="23" r="5" fill="#3B82F6"/>
+              <circle cx="22" cy="-12" r="5" fill="#0D9488"/>
+              <circle cx="22" cy="13" r="5" fill="#0D9488"/>
+
+              <!-- Quiet floating labels around lattice -->
+              <g id="vlmOrbit1">
+                <rect x="-132" y="-44" width="60" height="22" rx="4" fill="#FFFFFF" stroke="#E2E8F0"/>
+                <text x="-102" y="-29.5" class="mono" font-size="10" font-weight="600" fill="#334155" text-anchor="middle">Vision</text>
+              </g>
+              <g id="vlmOrbit2">
+                <rect x="72" y="-44" width="74" height="22" rx="4" fill="#FFFFFF" stroke="#E2E8F0"/>
+                <text x="109" y="-29.5" class="mono" font-size="10" font-weight="600" fill="#334155" text-anchor="middle">Reasoning</text>
+              </g>
+              <g id="vlmOrbit3">
+                <rect x="-138" y="22" width="66" height="22" rx="4" fill="#FFFFFF" stroke="#E2E8F0"/>
+                <text x="-105" y="36.5" class="mono" font-size="10" font-weight="600" fill="#334155" text-anchor="middle">Spatial</text>
+              </g>
+              <g id="vlmOrbit4">
+                <rect x="72" y="22" width="74" height="22" rx="4" fill="#FFFFFF" stroke="#E2E8F0"/>
+                <text x="109" y="36.5" class="mono" font-size="10" font-weight="600" fill="#334155" text-anchor="middle">Knowledge</text>
+              </g>
+            </g>
+
+            <!-- Quiet pretrained baseline stats (hairline separated, no nested boxes) -->
+            <line x1="76" y1="414" x2="362" y2="414" stroke="#E2E8F0" stroke-width="1"/>
+            <text x="76" y="436" class="mono" font-size="10" font-weight="700" fill="#64748B" letter-spacing="0.8">PRETRAINED BASELINE (QWEN4-35B-A3B)</text>
+            <g transform="translate(76,456)">
+              <text x="0" y="24" class="mono" font-size="18.5" font-weight="700" fill="#0F172A">97.0%</text>
+              <text x="0" y="43" class="ui" font-size="11.2" fill="#475569">GSM8K</text>
+              <line x1="90" y1="4" x2="90" y2="48" stroke="#E2E8F0"/>
+
+              <text x="104" y="24" class="mono" font-size="18.5" font-weight="700" fill="#0F172A">83.1%</text>
+              <text x="104" y="43" class="ui" font-size="11.2" fill="#475569">MMLU-Pro</text>
+              <line x1="194" y1="4" x2="194" y2="48" stroke="#E2E8F0"/>
+
+              <text x="208" y="24" class="mono" font-size="18.5" font-weight="700" fill="#0F172A">82.0%</text>
+              <text x="208" y="43" class="ui" font-size="11.2" fill="#475569">RealWorldQA</text>
+            </g>
+          </g>
+
+          <!-- CENTER: Closed-loop streaming tracks + Multi-turn filmstrip (inspired by sharerua_v4_s02) -->
+          <g id="a1-mid">
+            <!-- Forward track (VLM -> Robot) -->
+            <path d="M392 260 C468 228, 646 228, 722 260" fill="none" stroke="#2563EB" stroke-width="2.2" stroke-dasharray="6 4" marker-end="url(#arrNavy)"/>
+            <circle id="a1-fwd1" cx="410" cy="252" r="4.8" fill="#2563EB"/>
+            <circle id="a1-fwd2" cx="556" cy="236" r="4.0" fill="#0D9488"/>
+            <text x="557" y="216" class="mono" font-size="10.8" font-weight="700" fill="#2563EB" text-anchor="middle">reasoning + robot action</text>
+
+            <!-- Crisp StarRUA Brand Lockup -->
+            <rect x="448" y="274" width="218" height="74" rx="8" fill="url(#gBrandDark)"/>
+            <rect x="448" y="274" width="4.5" height="74" rx="2" fill="url(#gBrandAccent)"/>
+            <text x="559" y="305" class="serif" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle">StarRUA</text>
+            <text x="559" y="328" class="mono" font-size="10.5" font-weight="600" fill="#BFDBFE" text-anchor="middle">Multi-turn trajectory SFT</text>
+
+            <!-- Return track (Robot -> VLM) -->
+            <path d="M722 364 C646 396, 468 396, 392 364" fill="none" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="6 4" marker-end="url(#arrSage)"/>
+            <circle id="a1-ret1" cx="704" cy="372" r="4.8" fill="#0D9488"/>
+            <circle id="a1-ret2" cx="556" cy="388" r="4.0" fill="#3B82F6"/>
+            <text x="557" y="410" class="mono" font-size="10.8" font-weight="700" fill="#0D9488" text-anchor="middle">camera views + feedback</text>
+
+            <!-- Compact Multi-Turn Trajectory Filmstrip (inspired by physical-agent / sharerua_v4_s02) -->
+            <g transform="translate(402,446)">
+              <text x="155" y="0" class="mono" font-size="9.8" font-weight="700" fill="#64748B" text-anchor="middle" letter-spacing="0.8">TRAJECTORY CONTEXT KEPT ACROSS TURNS</text>
+              <rect x="0" y="14" width="310" height="76" rx="6" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+              <!-- Step boxes: o1 -> r1,a1 -> o2 -> r2,a2 -> o3 -->
+              <rect id="strip-0" x="14" y="28" width="46" height="44" rx="4" fill="#F8FAFC" stroke="#CBD5E1"/>
+              <text x="37" y="48" class="mono" font-size="11.5" font-weight="700" fill="#0F172A" text-anchor="middle">o₁</text>
+              <text x="37" y="63" class="ui" font-size="9.5" fill="#64748B" text-anchor="middle">views</text>
+
+              <text x="68" y="54" class="mono" font-size="11" fill="#94A3B8" text-anchor="middle">→</text>
+
+              <rect id="strip-1" x="76" y="28" width="54" height="44" rx="4" fill="#2563EB" stroke="#2563EB"/>
+              <text x="103" y="48" class="mono" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">r₁, a₁</text>
+              <text x="103" y="63" class="ui" font-size="9.5" fill="#BFDBFE" text-anchor="middle">think/act</text>
+
+              <text x="138" y="54" class="mono" font-size="11" fill="#94A3B8" text-anchor="middle">→</text>
+
+              <rect id="strip-2" x="146" y="28" width="46" height="44" rx="4" fill="#F8FAFC" stroke="#CBD5E1"/>
+              <text x="169" y="48" class="mono" font-size="11.5" font-weight="700" fill="#0F172A" text-anchor="middle">o₂</text>
+              <text x="169" y="63" class="ui" font-size="9.5" fill="#64748B" text-anchor="middle">views</text>
+
+              <text x="200" y="54" class="mono" font-size="11" fill="#94A3B8" text-anchor="middle">→</text>
+
+              <rect id="strip-3" x="208" y="28" width="54" height="44" rx="4" fill="#2563EB" stroke="#2563EB"/>
+              <text x="235" y="48" class="mono" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">r₂, a₂</text>
+              <text x="235" y="63" class="ui" font-size="9.5" fill="#BFDBFE" text-anchor="middle">think/act</text>
+
+              <text x="282" y="54" class="mono" font-size="12" font-weight="700" fill="#64748B" text-anchor="middle">→ …</text>
+              <!-- Sliding ochre focus underline -->
+              <rect id="stripMarker" x="14" y="76" width="46" height="3" rx="1.5" fill="#0D9488"/>
+            </g>
+          </g>
+
+          <!-- RIGHT: Clean Architectural Kinematic Robot Arm Stage -->
+          <g id="a1-right">
+            <!-- Live Kinematic Scene -->
+            <g clip-path="url(#clipRob1)">
+              <rect x="736" y="148" width="408" height="312" fill="#FFFFFF"/>
+              <!-- Soft warm wall horizon -->
+              <rect x="736" y="148" width="408" height="224" fill="#F8FAFC"/>
+              <!-- Laboratory workbench -->
+              <rect x="736" y="372" width="408" height="88" fill="#E2E8F0"/>
+              <line x1="736" y1="372" x2="1144" y2="372" stroke="#CBD5E1" stroke-width="2"/>
+
+              <!-- Camera FOV cone from top-right sensor -->
+              <polygon points="1116,176 842,372 1086,372" fill="#2563EB" fill-opacity="0.045"/>
+              <rect x="1102" y="166" width="24" height="14" rx="3" fill="#0F172A"/>
+              <circle cx="1114" cy="173" r="3" fill="#3B82F6"/>
+              <text x="1094" y="177" class="mono" font-size="9.5" font-weight="600" fill="#475569" text-anchor="end">agentview</text>
+
+              <!-- Quiet top-left status label inside viewport -->
+              <text x="756" y="174" class="mono" font-size="10.2" font-weight="700" fill="#2563EB" letter-spacing="0.8">CLOSED-LOOP CONTROL</text>
+              <text id="a1-armStatus" x="756" y="191" class="mono" font-size="10.8" font-weight="700" fill="#0D9488">Reaching</text>
+
+              <!-- Target pad -->
+              <ellipse cx="912" cy="394" rx="36" ry="10.5" fill="#0D9488"/>
+              <ellipse cx="912" cy="392" rx="27" ry="7" fill="#CCFBF1"/>
+              <text x="912" y="421" class="mono" font-size="9.8" font-weight="700" fill="#0D9488" text-anchor="middle" letter-spacing="0.6">TARGET</text>
+
+              <!-- Pedestal -->
+              <rect x="787" y="334" width="38" height="52" rx="4" fill="#334155"/>
+              <rect x="778" y="380" width="56" height="10" rx="2" fill="#1E293B"/>
+
+              <!-- Planned pick-place trajectory arc -->
+              <path d="M 1030 362 Q 971 258 912 364" fill="none" stroke="#3B82F6" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.55"/>
+
+              <!-- Terracotta / vermilion cube -->
+              <g id="a1-cube">
+                <rect x="1016" y="352" width="28" height="28" rx="3" fill="#F97316" stroke="#EA580C" stroke-width="1.4"/>
+                <rect x="1020" y="356" width="20" height="4.5" rx="1" fill="#FED7AA" opacity="0.8"/>
+              </g>
+
+              <!-- 2-Link articulated arm + parallel gripper -->
+              <line id="armL1" x1="806" y1="336" x2="880" y2="250" stroke="#1E293B" stroke-width="12" stroke-linecap="round"/>
+              <line id="armL2" x1="880" y1="250" x2="968" y2="270" stroke="#64748B" stroke-width="9.5" stroke-linecap="round"/>
+              <circle cx="806" cy="336" r="9.5" fill="#0F172A" stroke="#E2E8F0" stroke-width="2"/>
+              <circle id="armJ1" cx="880" cy="250" r="7.5" fill="#0F172A" stroke="#E2E8F0" stroke-width="2"/>
+              <circle id="armWrist" cx="968" cy="270" r="5.5" fill="#2563EB"/>
+              <line id="armStem" x1="968" y1="270" x2="968" y2="286" stroke="#0F172A" stroke-width="4.5" stroke-linecap="round"/>
+              <line id="armPalm" x1="952" y1="286" x2="984" y2="286" stroke="#0F172A" stroke-width="4.5" stroke-linecap="round"/>
+              <line id="armFL" x1="953" y1="286" x2="953" y2="305" stroke="#0F172A" stroke-width="4.2" stroke-linecap="round"/>
+              <line id="armFR" x1="983" y1="286" x2="983" y2="305" stroke="#0F172A" stroke-width="4.2" stroke-linecap="round"/>
+
+              <!-- Thin concentric completion ripple -->
+              <circle id="armRipple" cx="912" cy="384" r="12" fill="none" stroke="#0D9488" stroke-width="2.4" opacity="0"/>
+            </g>
+            <rect x="736" y="148" width="408" height="312" rx="8" fill="none" stroke="#CBD5E1" stroke-width="1.3"/>
+
+            <!-- Clean editorial caption underneath viewport -->
+            <rect x="736" y="474" width="408" height="72" rx="5" fill="#F8FAFC" stroke="#E2E8F0"/>
+            <rect x="736" y="474" width="3.5" height="72" rx="1.5" fill="#2563EB"/>
+            <text x="754" y="502" class="ui" font-size="13.5" font-weight="700" fill="#0F172A">One unified VLM, zero extra heads</text>
+            <text x="754" y="526" class="ui" font-size="12.2" fill="#475569">Same backbone handles perception, reasoning, and control.</text>
+          </g>
+
+          <!-- Clean footer strip -->
+          <g id="a1-foot">
+            <line x1="56" y1="576" x2="1144" y2="576" stroke="#E2E8F0" stroke-width="1"/>
+            <text x="56" y="601" class="mono" font-size="10.8" font-weight="700" fill="#2563EB">01</text>
+            <text x="78" y="601" class="ui" font-size="12" font-weight="600" fill="#0F172A">VLM control loop</text>
+            <text x="274" y="601" class="mono" font-size="10.8" font-weight="700" fill="#94A3B8">02</text>
+            <text x="296" y="601" class="ui" font-size="12" fill="#475569">Toy quick start (5 GPU-h SFT)</text>
+            <text x="566" y="601" class="mono" font-size="10.8" font-weight="700" fill="#94A3B8">03</text>
+            <text x="588" y="601" class="ui" font-size="12" fill="#475569">In-domain, OOD &amp; VLM QA eval</text>
+            <text x="860" y="601" class="mono" font-size="10.8" font-weight="700" fill="#94A3B8">04</text>
+            <text x="882" y="601" class="ui" font-size="12" fill="#475569">Scale to 113.7K RUA trajectories</text>
+          </g>
+        </g>
+
+        <!-- ======================================================================
+             SCENE 2 (4.4s – 9.8s): TOY QUICK START · TRAIN
+             Open two-column monograph layout separated by a single crisp hairline
+             ====================================================================== -->
+        <g id="act1" opacity="0">
+          <g id="a2-head">
+            <text x="56" y="24" class="mono" font-size="11" font-weight="700" fill="#2563EB" letter-spacing="1.6">02 / TOY QUICK START · TRAIN</text>
+            <line x1="56" y1="34" x2="1144" y2="34" stroke="#E2E8F0" stroke-width="1"/>
+            <rect x="56" y="32.6" width="68" height="2.8" rx="1.4" fill="url(#gBrandAccent)"/>
+            <text x="56" y="75" class="serif" font-size="31" font-weight="700" fill="#0F172A" letter-spacing="-0.4">A compact LIBERO toy set trains a baseline agent in 5 GPU-hours</text>
+            <text x="56" y="101" class="ui" font-size="14" font-weight="400" fill="#475569">Goal, Spatial, and Object (30 tasks) let anyone verify the entire multi-turn SFT loop on two GPUs.</text>
+          </g>
+
+          <!-- Vertical editorial column divider -->
+          <line id="a2-div" x1="556" y1="138" x2="556" y2="552" stroke="#E2E8F0" stroke-width="1"/>
+
+          <!-- LEFT COLUMN: Compact LIBERO Toy Training Set -->
+          <g id="a2-left">
+            <text x="56" y="156" class="mono" font-size="10.8" font-weight="700" fill="#2563EB" letter-spacing="1.2">COMPACT LIBERO TOY SET (HELD-OUT LONG EXCLUDED)</text>
+
+            <!-- 3 clean hairline suite tiles -->
+            <g transform="translate(56,174)">
+              <rect x="0" y="0" width="144" height="84" rx="5" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.1"/>
+              <rect x="0" y="0" width="144" height="3.5" rx="1.5" fill="#2563EB"/>
+              <text x="72" y="26" class="ui" font-size="13.5" font-weight="700" fill="#0F172A" text-anchor="middle">Goal</text>
+              <text x="72" y="51" class="mono" font-size="19" font-weight="700" fill="#2563EB" text-anchor="middle">1,091</text>
+              <text x="72" y="70" class="ui" font-size="11" fill="#475569" text-anchor="middle">10 tasks (26.3%)</text>
+
+              <rect x="162" y="0" width="144" height="84" rx="7" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.1"/>
+              <rect x="162" y="0" width="144" height="3.5" rx="1.5" fill="#0D9488"/>
+              <text x="234" y="26" class="ui" font-size="13.5" font-weight="700" fill="#0F172A" text-anchor="middle">Spatial</text>
+              <text x="234" y="51" class="mono" font-size="19" font-weight="700" fill="#2563EB" text-anchor="middle">1,602</text>
+              <text x="234" y="70" class="ui" font-size="11" fill="#475569" text-anchor="middle">10 tasks (38.6%)</text>
+
+              <rect x="324" y="0" width="144" height="84" rx="7" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.1"/>
+              <rect x="324" y="0" width="144" height="3.5" rx="1.5" fill="#6366F1"/>
+              <text x="396" y="26" class="ui" font-size="13.5" font-weight="700" fill="#0F172A" text-anchor="middle">Object</text>
+              <text x="396" y="51" class="mono" font-size="19" font-weight="700" fill="#2563EB" text-anchor="middle">1,454</text>
+              <text x="396" y="70" class="ui" font-size="11" fill="#475569" text-anchor="middle">10 tasks (35.1%)</text>
+            </g>
+
+            <!-- Smooth hairline funnel paths + gliding data orbs -->
+            <g>
+              <path d="M128 260 C128 296, 290 282, 290 318" fill="none" stroke="#2563EB" stroke-width="1.8" opacity="0.65"/>
+              <path d="M290 260 L290 318" fill="none" stroke="#0D9488" stroke-width="1.8" opacity="0.8"/>
+              <path d="M452 260 C452 296, 290 282, 290 318" fill="none" stroke="#6366F1" stroke-width="1.8" opacity="0.7"/>
+              <circle id="a2-orb1" cx="128" cy="260" r="4.5" fill="#2563EB"/>
+              <circle id="a2-orb2" cx="290" cy="260" r="4.5" fill="#0D9488"/>
+              <circle id="a2-orb3" cx="452" cy="260" r="4.5" fill="#6366F1"/>
+            </g>
+
+            <!-- Rolling Totals Strip (clean typographic figures separated by hairlines) -->
+            <rect x="56" y="324" width="468" height="106" rx="5" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+            <text x="290" y="348" class="mono" font-size="10" font-weight="700" fill="#64748B" text-anchor="middle" letter-spacing="1.0">TOTAL MULTI-TURN TRAINING CORPUS</text>
+            <g transform="translate(56,362)">
+              <text id="a2-cntEp" x="78" y="31" class="mono" font-size="25" font-weight="700" fill="#0F172A" text-anchor="middle">0</text>
+              <text x="78" y="53" class="ui" font-size="11.5" fill="#475569" text-anchor="middle">Trajectories</text>
+              <line x1="156" y1="6" x2="156" y2="56" stroke="#E2E8F0"/>
+
+              <text id="a2-cntTurn" x="234" y="31" class="mono" font-size="25" font-weight="700" fill="#2563EB" text-anchor="middle">0</text>
+              <text x="234" y="53" class="ui" font-size="11.5" fill="#475569" text-anchor="middle">Action turns</text>
+              <line x1="312" y1="6" x2="312" y2="56" stroke="#E2E8F0"/>
+
+              <text id="a2-cntImg" x="390" y="31" class="mono" font-size="25" font-weight="700" fill="#0D9488" text-anchor="middle">0</text>
+              <text x="390" y="53" class="ui" font-size="11.5" fill="#475569" text-anchor="middle">Camera views</text>
+            </g>
+
+            <!-- Loss supervision mask strip -->
+            <text x="56" y="466" class="mono" font-size="10" font-weight="700" fill="#64748B" letter-spacing="0.9">PER-TURN SUPERVISION MASK</text>
+            <g transform="translate(56,480)">
+              <rect x="0" y="0" width="212" height="60" rx="5" fill="#F8FAFC" stroke="#E2E8F0"/>
+              <text x="106" y="25" class="ui" font-size="12.5" font-weight="700" fill="#334155" text-anchor="middle">2 camera views + state</text>
+              <text x="106" y="45" class="mono" font-size="10.2" fill="#64748B" text-anchor="middle">context only (loss = 0)</text>
+
+              <path d="M220 30 L248 30" stroke="#2563EB" stroke-width="2" marker-end="url(#arrNavy)"/>
+
+              <rect x="256" y="0" width="212" height="60" rx="5" fill="#2563EB"/>
+              <text x="362" y="25" class="ui" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">reasoning + robot action</text>
+              <text x="362" y="45" class="mono" font-size="10.2" fill="#E0F2FE" text-anchor="middle">SFT loss target</text>
+            </g>
+          </g>
+
+          <!-- Animated connector across center hairline -->
+          <g id="a2-conn">
+            <line x1="532" y1="230" x2="578" y2="230" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="4 3" marker-end="url(#arrOchre)"/>
+            <circle id="a2-feedDot" cx="534" cy="230" r="4.5" fill="#0D9488"/>
+          </g>
+
+          <!-- RIGHT COLUMN: Fast Multi-Turn SFT -->
+          <g id="a2-right">
+            <text x="588" y="156" class="mono" font-size="10.8" font-weight="700" fill="#2563EB" letter-spacing="1.2">FAST MULTI-TURN SFT (QWEN3.5-9B, 1 EPOCH)</text>
+
+            <!-- High-Contrast GPU Metric Card -->
+            <g transform="translate(588,174)">
+              <rect x="0" y="0" width="556" height="106" rx="8" fill="url(#gBrandDark)"/>
+              <rect x="0" y="0" width="4.5" height="106" rx="2" fill="url(#gBrandAccent)"/>
+
+              <!-- 2 Clean GPU Chips with Live Gold Utilization Bars -->
+              <g transform="translate(22,16)">
+                <rect x="0" y="0" width="60" height="74" rx="5" fill="rgba(250,248,244,0.09)" stroke="rgba(250,248,244,0.28)"/>
+                <rect x="12" y="12" width="36" height="24" rx="3" fill="rgba(250,248,244,0.18)"/>
+                <text x="30" y="28" class="mono" font-size="9.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">GPU 0</text>
+                <rect x="10" y="46" width="40" height="6" rx="3" fill="rgba(250,248,244,0.18)"/>
+                <rect id="gpuBar1" x="10" y="46" width="30" height="6" rx="3" fill="#5EEAD4"/>
+                <text x="30" y="66" class="mono" font-size="8.8" fill="#93C5FD" text-anchor="middle">BF16</text>
+
+                <rect x="72" y="0" width="60" height="74" rx="5" fill="rgba(250,248,244,0.09)" stroke="rgba(250,248,244,0.28)"/>
+                <rect x="84" y="12" width="36" height="24" rx="3" fill="rgba(250,248,244,0.18)"/>
+                <text x="102" y="28" class="mono" font-size="9.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">GPU 1</text>
+                <rect x="82" y="46" width="40" height="6" rx="3" fill="rgba(250,248,244,0.18)"/>
+                <rect id="gpuBar2" x="82" y="46" width="30" height="6" rx="3" fill="#5EEAD4"/>
+                <text x="102" y="66" class="mono" font-size="8.8" fill="#93C5FD" text-anchor="middle">DDP</text>
+              </g>
+
+              <!-- Racing Stopwatch & GPU-hour Readout -->
+              <text x="180" y="30" class="mono" font-size="10.2" font-weight="600" fill="#93C5FD" letter-spacing="0.8">GLOBAL BATCH 8 · ACCELERATE DDP</text>
+              <text id="a2-clock" x="180" y="66" class="mono" font-size="31" font-weight="700" fill="#FFFFFF">2 GPUs × 0h 00m</text>
+              <text id="a2-gpuh" x="180" y="90" class="ui" font-size="13" font-weight="500" fill="#5EEAD4">≈ 0.0 GPU-hours (2.38× faster throughput)</text>
+            </g>
+
+            <!-- Publication-Style Animated SFT Convergence Plot -->
+            <g transform="translate(588,298)">
+              <rect x="0" y="0" width="556" height="162" rx="5" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+              <text x="18" y="24" class="mono" font-size="10.5" font-weight="700" fill="#2563EB" letter-spacing="0.9">TRAINING LOSS CONVERGENCE</text>
+              <text id="a2-stepLbl" x="538" y="24" class="mono" font-size="10.5" font-weight="700" fill="#0D9488" text-anchor="end">Epoch 0.0 · 0 tok/s</text>
+
+              <!-- Axes & light grid -->
+              <g stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3">
+                <line x1="52" y1="50" x2="532" y2="50"/>
+                <line x1="52" y1="88" x2="532" y2="88"/>
+                <line x1="52" y1="126" x2="532" y2="126"/>
+              </g>
+              <line x1="52" y1="42" x2="52" y2="132" stroke="#CBD5E1" stroke-width="1.2"/>
+              <line x1="52" y1="132" x2="532" y2="132" stroke="#CBD5E1" stroke-width="1.2"/>
+              <text x="44" y="54" class="mono" font-size="9.5" fill="#64748B" text-anchor="end">High</text>
+              <text x="44" y="130" class="mono" font-size="9.5" fill="#64748B" text-anchor="end">Low</text>
+              <text x="52" y="148" class="mono" font-size="9.5" fill="#64748B">0m</text>
+              <text x="292" y="148" class="mono" font-size="9.5" fill="#64748B" text-anchor="middle">1h 20m</text>
+              <text x="532" y="148" class="mono" font-size="9.5" fill="#2563EB" font-weight="700" text-anchor="end">2h 40m</text>
+
+              <!-- Clipped self-drawing curve -->
+              <g clip-path="url(#clipLoss)">
+                <path d="M54 46 C122 54, 174 92, 254 108 C344 122, 434 125, 526 127 L526 132 L54 132 Z" fill="url(#gLossFill)"/>
+                <path d="M54 46 C122 54, 174 92, 254 108 C344 122, 434 125, 526 127" fill="none" stroke="#2563EB" stroke-width="3" stroke-linecap="round"/>
+              </g>
+              <circle id="a2-lossDot" cx="54" cy="46" r="5.5" fill="#F97316" stroke="#FFFFFF" stroke-width="2"/>
+            </g>
+
+            <!-- Bottom 3 Training Scale Options (clean hairline columns, no heavy rainbow boxes) -->
+            <g transform="translate(588,480)">
+              <line x1="0" y1="0" x2="172" y2="0" stroke="#2563EB" stroke-width="2.2"/>
+              <text x="0" y="20" class="mono" font-size="10.2" font-weight="700" fill="#2563EB">ACCELERATE DDP</text>
+              <text x="0" y="42" class="mono" font-size="16" font-weight="700" fill="#0F172A">17.4K tok/s</text>
+              <text x="0" y="59" class="ui" font-size="11.2" fill="#475569">8 GPUs, peak throughput</text>
+
+              <line x1="192" y1="0" x2="364" y2="0" stroke="#0D9488" stroke-width="2.4"/>
+              <text x="192" y="20" class="mono" font-size="10.2" font-weight="700" fill="#0D9488">VERL FSDP2 + SP2</text>
+              <text x="192" y="42" class="mono" font-size="16" font-weight="700" fill="#0F172A">152K tokens</text>
+              <text x="192" y="59" class="ui" font-size="11.2" fill="#475569">66 frames on 2 GPUs</text>
+
+              <line x1="384" y1="0" x2="556" y2="0" stroke="#6366F1" stroke-width="2.4"/>
+              <text x="384" y="20" class="mono" font-size="10.2" font-weight="700" fill="#6366F1">QWEN4-35B MOE</text>
+              <text x="384" y="42" class="mono" font-size="16" font-weight="700" fill="#0F172A">8 GPUs, 1–3 ep</text>
+              <text x="384" y="59" class="ui" font-size="11.2" fill="#475569">Peak OOD by Epoch 1</text>
+            </g>
+          </g>
+
+          <!-- Minimal Footer -->
+          <g id="a2-foot">
+            <line x1="56" y1="576" x2="1144" y2="576" stroke="#E2E8F0" stroke-width="1"/>
+            <text x="56" y="601" class="ui" font-size="11.8" fill="#475569">Also scales cleanly across smaller backbones: Qwen3.5-0.8B (3.5 GPU-h) and 4B (4.5 GPU-h) on 2 GPUs.</text>
+            <text x="1144" y="601" class="mono" font-size="10.5" fill="#64748B" text-anchor="end">StarRUA README · Sec. 2 &amp; 4</text>
+          </g>
+        </g>
+
+        <!-- ======================================================================
+             SCENE 3 (9.8s – 15.4s): TOY QUICK START · EVAL
+             Open 3-column monograph results: In-Domain | 5-Way OOD | General VLM QA
+             ====================================================================== -->
+        <g id="act2" opacity="0">
+          <g id="a3-head">
+            <text x="56" y="24" class="mono" font-size="11" font-weight="700" fill="#2563EB" letter-spacing="1.6">03 / TOY QUICK START · EVAL</text>
+            <!-- Quiet inline model legend aligned cleanly on kicker row -->
+            <rect x="852" y="13" width="10" height="10" rx="2" fill="#60A5FA"/>
+            <text x="868" y="22.5" class="mono" font-size="10.5" font-weight="600" fill="#334155">Qwen3.5-9B (5 GPU-h)</text>
+            <rect x="1028" y="13" width="10" height="10" rx="2" fill="#2563EB"/>
+            <text x="1044" y="22.5" class="mono" font-size="10.5" font-weight="700" fill="#0F172A">Qwen4-35B-A3B</text>
+
+            <line x1="56" y1="34" x2="1144" y2="34" stroke="#E2E8F0" stroke-width="1"/>
+            <rect x="56" y="32.6" width="68" height="2.8" rx="1.4" fill="url(#gBrandAccent)"/>
+            <text x="56" y="75" class="serif" font-size="30" font-weight="700" fill="#0F172A" letter-spacing="-0.4">The quick-start policy transfers across five OOD suites while keeping QA</text>
+            <text x="56" y="100" class="ui" font-size="13.8" font-weight="400" fill="#475569">Trained only on the three toy LIBERO suites above, then evaluated in-domain, zero-shot OOD, and on VLM QA.</text>
+          </g>
+
+          <!-- Subtle Hub + 3 Animated Signal Branches -->
+          <g id="a3-hub">
+            <rect x="466" y="114" width="268" height="28" rx="4" fill="#2563EB"/>
+            <text x="600" y="132" class="mono" font-size="10.8" font-weight="700" fill="#FFFFFF" text-anchor="middle">Quick-start SFT weights</text>
+            <path d="M510 142 C400 154, 224 150, 210 174" fill="none" stroke="#3B82F6" stroke-width="1.8" marker-end="url(#arrNavy)"/>
+            <path d="M600 142 L600 174" fill="none" stroke="#0D9488" stroke-width="2.2" marker-end="url(#arrOchre)"/>
+            <path d="M690 142 C800 154, 976 150, 990 174" fill="none" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrNavy)"/>
+            <circle id="a3-beam1" cx="510" cy="142" r="4" fill="#3B82F6"/>
+            <circle id="a3-beam2" cx="600" cy="142" r="4.5" fill="#0D9488"/>
+            <circle id="a3-beam3" cx="690" cy="142" r="4" fill="#2563EB"/>
+          </g>
+
+          <!-- Highlighted 5-Way OOD Panel (StarVLA blue-ice wash) -->
+          <rect x="404" y="180" width="404" height="374" rx="8" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+          <rect x="404" y="180" width="404" height="3.5" rx="1.5" fill="url(#gBrandAccent)"/>
+
+          <!-- COL 1: IN-DOMAIN CLOSED-LOOP -->
+          <g id="a3-c1">
+            <text x="56" y="206" class="mono" font-size="10.8" font-weight="700" fill="#2563EB" letter-spacing="1.1">IN-DOMAIN (3 SEEN SUITES)</text>
+            <line x1="56" y1="218" x2="372" y2="218" stroke="#E2E8F0" stroke-width="1"/>
+
+            <!-- Goal -->
+            <g transform="translate(56,244)">
+              <text x="0" y="14" class="ui" font-size="14" font-weight="700" fill="#0F172A">LIBERO-Goal</text>
+              <text id="v-g" x="316" y="14" class="mono" font-size="12.5" font-weight="700" fill="#2563EB" text-anchor="end">0% / 0%</text>
+              <rect x="0" y="25" width="316" height="8" rx="4" fill="#E2E8F0"/>
+              <rect id="r-g9" x="0" y="25" width="0" height="8" rx="4" fill="#60A5FA"/>
+              <rect x="0" y="38" width="316" height="11" rx="5.5" fill="#E2E8F0"/>
+              <rect id="r-g35" x="0" y="38" width="0" height="11" rx="5.5" fill="#2563EB"/>
+            </g>
+            <!-- Spatial -->
+            <g transform="translate(56,336)">
+              <text x="0" y="14" class="ui" font-size="14" font-weight="700" fill="#0F172A">LIBERO-Spatial</text>
+              <text id="v-s" x="316" y="14" class="mono" font-size="12.5" font-weight="700" fill="#2563EB" text-anchor="end">0% / 0%</text>
+              <rect x="0" y="25" width="316" height="8" rx="4" fill="#E2E8F0"/>
+              <rect id="r-s9" x="0" y="25" width="0" height="8" rx="4" fill="#60A5FA"/>
+              <rect x="0" y="38" width="316" height="11" rx="5.5" fill="#E2E8F0"/>
+              <rect id="r-s35" x="0" y="38" width="0" height="11" rx="5.5" fill="#2563EB"/>
+            </g>
+            <!-- Object -->
+            <g transform="translate(56,428)">
+              <text x="0" y="14" class="ui" font-size="14" font-weight="700" fill="#0F172A">LIBERO-Object</text>
+              <text id="v-o" x="316" y="14" class="mono" font-size="12.5" font-weight="700" fill="#2563EB" text-anchor="end">0% / 0%</text>
+              <rect x="0" y="25" width="316" height="8" rx="4" fill="#E2E8F0"/>
+              <rect id="r-o9" x="0" y="25" width="0" height="8" rx="4" fill="#60A5FA"/>
+              <rect x="0" y="38" width="316" height="11" rx="5.5" fill="#E2E8F0"/>
+              <rect id="r-o35" x="0" y="38" width="0" height="11" rx="5.5" fill="#2563EB"/>
+            </g>
+
+            <text x="56" y="534" class="ui" font-size="11.8" fill="#475569">Scales cleanly across 0.8B, 4B, 9B, and 35B; up to 97%.</text>
+          </g>
+
+          <!-- COL 2: FIVE-WAY ZERO-SHOT OOD EXTRAPOLATION -->
+          <g id="a3-c2">
+            <text x="426" y="206" class="mono" font-size="10.8" font-weight="700" fill="#0D9488" letter-spacing="1.1">FIVE-WAY ZERO-SHOT OOD EXTRAPOLATION</text>
+            <line x1="426" y1="218" x2="786" y2="218" stroke="#BFDBFE" stroke-width="1"/>
+
+            <g transform="translate(426,234)">
+              <text x="0" y="13" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">LIBERO-Long</text>
+              <text x="95" y="13" class="ui" font-size="11" fill="#64748B">unseen long-horizon</text>
+              <text id="v-l" x="360" y="13" class="mono" font-size="12.2" font-weight="700" fill="#0D9488" text-anchor="end">0% → 0%</text>
+              <rect x="0" y="21" width="360" height="7" rx="3.5" fill="#DBEAFE"/><rect id="r-l9" x="0" y="21" width="0" height="7" rx="3.5" fill="#60A5FA"/>
+              <rect x="0" y="31" width="360" height="10" rx="5" fill="#DBEAFE"/><rect id="r-l35" x="0" y="31" width="0" height="10" rx="5" fill="#2563EB"/>
+            </g>
+            <g transform="translate(426,294)">
+              <text x="0" y="13" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">LIBERO-Plus</text>
+              <text x="90" y="13" class="ui" font-size="11" fill="#64748B">7 visual &amp; camera shifts</text>
+              <text id="v-pl" x="360" y="13" class="mono" font-size="12.2" font-weight="700" fill="#0D9488" text-anchor="end">0% → 0%</text>
+              <rect x="0" y="21" width="360" height="7" rx="3.5" fill="#DBEAFE"/><rect id="r-pl9" x="0" y="21" width="0" height="7" rx="3.5" fill="#60A5FA"/>
+              <rect x="0" y="31" width="360" height="10" rx="5" fill="#DBEAFE"/><rect id="r-pl35" x="0" y="31" width="0" height="10" rx="5" fill="#2563EB"/>
+            </g>
+            <g transform="translate(426,354)">
+              <text x="0" y="13" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">LIBERO-Pro</text>
+              <text x="86" y="13" class="ui" font-size="11" fill="#64748B">object &amp; language shifts</text>
+              <text id="v-pr" x="360" y="13" class="mono" font-size="12.2" font-weight="700" fill="#0D9488" text-anchor="end">0% → 0%</text>
+              <rect x="0" y="21" width="360" height="7" rx="3.5" fill="#DBEAFE"/><rect id="r-pr9" x="0" y="21" width="0" height="7" rx="3.5" fill="#60A5FA"/>
+              <rect x="0" y="31" width="360" height="10" rx="5" fill="#DBEAFE"/><rect id="r-pr35" x="0" y="31" width="0" height="10" rx="5" fill="#2563EB"/>
+            </g>
+            <g transform="translate(426,414)">
+              <text x="0" y="13" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">VLA-Arena</text>
+              <text x="78" y="13" class="ui" font-size="11" fill="#64748B">cross-benchmark</text>
+              <text id="v-va" x="360" y="13" class="mono" font-size="12.2" font-weight="700" fill="#0D9488" text-anchor="end">0% → 0%</text>
+              <rect x="0" y="21" width="360" height="7" rx="3.5" fill="#DBEAFE"/><rect id="r-va9" x="0" y="21" width="0" height="7" rx="3.5" fill="#60A5FA"/>
+              <rect x="0" y="31" width="360" height="10" rx="5" fill="#DBEAFE"/><rect id="r-va35" x="0" y="31" width="0" height="10" rx="5" fill="#2563EB"/>
+            </g>
+            <g transform="translate(426,474)">
+              <text x="0" y="13" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">RoboLab-120</text>
+              <text x="95" y="13" class="ui" font-size="11" fill="#64748B">cross-simulator</text>
+              <text id="v-rl" x="360" y="13" class="mono" font-size="12.2" font-weight="700" fill="#0D9488" text-anchor="end">0% → 0%</text>
+              <rect x="0" y="21" width="360" height="7" rx="3.5" fill="#DBEAFE"/><rect id="r-rl9" x="0" y="21" width="0" height="7" rx="3.5" fill="#60A5FA"/>
+              <rect x="0" y="31" width="360" height="10" rx="5" fill="#DBEAFE"/><rect id="r-rl35" x="0" y="31" width="0" height="10" rx="5" fill="#2563EB"/>
+            </g>
+
+            <text x="426" y="540" class="ui" font-size="11.5" fill="#475569">RUA model scaling (0.8B → 35B): Long 0%→49%, Arena 4%→29%.</text>
+          </g>
+
+          <!-- COL 3: GENERAL VLM QA RETENTION (clean radial rings on open paper) -->
+          <g id="a3-c3">
+            <text x="840" y="206" class="mono" font-size="10.8" font-weight="700" fill="#2563EB" letter-spacing="1.1">GENERAL VLM QA RETENTION</text>
+            <line x1="840" y1="218" x2="1144" y2="218" stroke="#E2E8F0" stroke-width="1"/>
+
+            <!-- GSM8K -->
+            <g transform="translate(840,236)">
+              <circle cx="38" cy="40" r="28" fill="none" stroke="#E2E8F0" stroke-width="5.5"/>
+              <circle id="ring-gsm" cx="38" cy="40" r="28" fill="none" stroke="#2563EB" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 38 40)" stroke-dasharray="175.9" stroke-dashoffset="175.9"/>
+              <text id="v-gsm" x="38" y="45" class="mono" font-size="12" font-weight="700" fill="#0F172A" text-anchor="middle">0%</text>
+              <text x="84" y="28" class="ui" font-size="14.5" font-weight="700" fill="#0F172A">GSM8K</text>
+              <text x="84" y="47" class="ui" font-size="11.8" fill="#475569">Math reasoning</text>
+              <text x="84" y="66" class="mono" font-size="10.5" font-weight="600" fill="#0D9488">base 97.0% → 97.0% (intact)</text>
+              <line x1="0" y1="92" x2="304" y2="92" stroke="#E2E8F0"/>
+            </g>
+
+            <!-- MMLU-Pro -->
+            <g transform="translate(840,340)">
+              <circle cx="38" cy="40" r="28" fill="none" stroke="#E2E8F0" stroke-width="5.5"/>
+              <circle id="ring-mmlu" cx="38" cy="40" r="28" fill="none" stroke="#0D9488" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 38 40)" stroke-dasharray="175.9" stroke-dashoffset="175.9"/>
+              <text id="v-mmlu" x="38" y="45" class="mono" font-size="12" font-weight="700" fill="#0F172A" text-anchor="middle">0%</text>
+              <text x="84" y="28" class="ui" font-size="14.5" font-weight="700" fill="#0F172A">MMLU-Pro</text>
+              <text x="84" y="47" class="ui" font-size="11.8" fill="#475569">Broad knowledge</text>
+              <text x="84" y="66" class="mono" font-size="10.5" font-weight="600" fill="#0D9488">base 83.1% → 83.2% (+0.1)</text>
+              <line x1="0" y1="92" x2="304" y2="92" stroke="#E2E8F0"/>
+            </g>
+
+            <!-- RealWorldQA -->
+            <g transform="translate(840,444)">
+              <circle cx="38" cy="40" r="28" fill="none" stroke="#E2E8F0" stroke-width="5.5"/>
+              <circle id="ring-rw" cx="38" cy="40" r="28" fill="none" stroke="#6366F1" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 38 40)" stroke-dasharray="175.9" stroke-dashoffset="175.9"/>
+              <text id="v-rw" x="38" y="45" class="mono" font-size="12" font-weight="700" fill="#0F172A" text-anchor="middle">0%</text>
+              <text x="84" y="28" class="ui" font-size="14.5" font-weight="700" fill="#0F172A">RealWorldQA</text>
+              <text x="84" y="47" class="ui" font-size="11.8" fill="#475569">Visual QA (+ ERQA 56.3%)</text>
+              <text x="84" y="66" class="mono" font-size="10.5" font-weight="600" fill="#475569">base 82.0% → 79.7% retained</text>
+            </g>
+          </g>
+
+          <!-- Minimal Footer -->
+          <g id="a3-foot">
+            <line x1="56" y1="576" x2="1144" y2="576" stroke="#E2E8F0" stroke-width="1"/>
+            <text x="56" y="601" class="ui" font-size="11.8" fill="#475569">Qwen3.5-9B (Epoch 1) vs. Qwen4-35B-A3B (best Epochs 1–3); 0.8B &amp; 4B rows also reported in table.</text>
+            <text x="1144" y="601" class="mono" font-size="10.5" fill="#64748B" text-anchor="end">StarRUA README · Tab. 2</text>
+          </g>
+        </g>
+
+        <!-- ======================================================================
+             SCENE 4 (15.4s – 20.0s): BEYOND QUICK START · RUA DATA SCALING
+             StarRUA multi-source data scaling trajectory & takeaway bar
+             ====================================================================== -->
+        <g id="act3" opacity="0">
+          <g id="a4-head">
+            <text x="56" y="24" class="mono" font-size="11" font-weight="700" fill="#2563EB" letter-spacing="1.6">04 / BEYOND QUICK START · DATA SCALING</text>
+            <line x1="56" y1="34" x2="1144" y2="34" stroke="#E2E8F0" stroke-width="1"/>
+            <rect x="56" y="32.6" width="68" height="2.8" rx="1.4" fill="url(#gBrandAccent)"/>
+            <text x="56" y="75" class="serif" font-size="31" font-weight="700" fill="#0F172A" letter-spacing="-0.4">The same SFT recipe scales from 4.1K to 113.7K RUA trajectories</text>
+            <text x="56" y="101" class="ui" font-size="14" font-weight="400" fill="#475569">Keep the model architecture fixed; vary trajectory mixtures, reasoning traces, and action protocols.</text>
+          </g>
+
+          <!-- Vertical editorial hairline between sources & scaling plot -->
+          <line x1="516" y1="138" x2="516" y2="496" stroke="#E2E8F0" stroke-width="1"/>
+
+          <!-- LEFT COLUMN: Clean Uniform RUA Data Sources + 4 Knobs -->
+          <g id="a4-left">
+            <text x="56" y="156" class="mono" font-size="10.8" font-weight="700" fill="#2563EB" letter-spacing="1.2">RUA DATA SOURCES TO MIX</text>
+
+            <!-- 6 minimalist uniform hairline tiles (zero rainbow boxes!) -->
+            <g id="brick1">
+              <rect x="56" y="172" width="210" height="56" rx="5" fill="#F8FAFC" stroke="#E2E8F0"/>
+              <rect x="56" y="172" width="3.5" height="56" rx="1.5" fill="#2563EB"/>
+              <text x="72" y="196" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">Compact LIBERO</text>
+              <text x="72" y="215" class="mono" font-size="10.5" fill="#475569">4.1K → 55.8K trajectories</text>
+            </g>
+            <g id="brick2">
+              <rect x="280" y="172" width="210" height="56" rx="7" fill="#F0FDFA" stroke="#CCFBF1"/>
+              <rect x="280" y="172" width="3.5" height="56" rx="1.5" fill="#0D9488"/>
+              <text x="296" y="196" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">ShareRUA Pool</text>
+              <text x="296" y="215" class="mono" font-size="10.5" fill="#475569">35.6K community mix</text>
+            </g>
+
+            <g id="brick3">
+              <rect x="56" y="240" width="210" height="56" rx="7" fill="#F8FAFC" stroke="#E2E8F0"/>
+              <rect x="56" y="240" width="3.5" height="56" rx="1.5" fill="#6366F1"/>
+              <text x="72" y="264" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">RoboCasa365</text>
+              <text x="72" y="283" class="mono" font-size="10.5" fill="#475569">16.4K three-view kitchen</text>
+            </g>
+            <g id="brick4">
+              <rect x="280" y="240" width="210" height="56" rx="5" fill="#F8FAFC" stroke="#E2E8F0"/>
+              <rect x="280" y="240" width="3.5" height="56" rx="1.5" fill="#3B82F6"/>
+              <text x="296" y="264" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">CaPtain &amp; EB</text>
+              <text x="296" y="283" class="mono" font-size="10.5" fill="#475569">5.7K agent traces</text>
+            </g>
+
+            <g id="brick5">
+              <rect x="56" y="308" width="210" height="56" rx="7" fill="#F8FAFC" stroke="#E2E8F0"/>
+              <rect x="56" y="308" width="3.5" height="56" rx="1.5" fill="#10B981"/>
+              <text x="72" y="332" class="ui" font-size="13.2" font-weight="700" fill="#0F172A">Guava &amp; YAM</text>
+              <text x="72" y="351" class="mono" font-size="10.5" fill="#475569">real &amp; bimanual rollouts</text>
+            </g>
+            <g id="brick6">
+              <rect x="280" y="308" width="210" height="56" rx="7" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3" stroke-dasharray="5 3"/>
+              <text x="296" y="332" class="ui" font-size="13.2" font-weight="700" fill="#2563EB">+ Your RUA Rollouts</text>
+              <text x="296" y="351" class="mono" font-size="10.5" fill="#475569">any sim or real robot</text>
+            </g>
+
+            <!-- 4 Clean Data Construction Dimensions (open typographic grid) -->
+            <line x1="56" y1="386" x2="490" y2="386" stroke="#E2E8F0"/>
+            <text x="56" y="408" class="mono" font-size="10" font-weight="700" fill="#64748B" letter-spacing="0.9">DATA CONSTRUCTION DIMENSIONS</text>
+            <g transform="translate(56,424)">
+              <text x="0" y="14" class="ui" font-size="12.5" font-weight="700" fill="#0F172A">Reasoning &amp; CoT shapes</text>
+              <text x="0" y="30" class="mono" font-size="9.8" fill="#475569">native CoT, keyframes, recovery</text>
+
+              <text x="226" y="14" class="ui" font-size="12.5" font-weight="700" fill="#0F172A">Selective loss masking</text>
+              <text x="226" y="30" class="mono" font-size="9.8" fill="#475569">supervise actions, keep context</text>
+
+              <text x="0" y="56" class="ui" font-size="12.5" font-weight="700" fill="#0F172A">Action &amp; tool protocols</text>
+              <text x="0" y="72" class="mono" font-size="9.8" fill="#475569">EEF JSON, chunks, tools, code</text>
+
+              <text x="226" y="56" class="ui" font-size="12.5" font-weight="700" fill="#0F172A">Long-horizon scaling</text>
+              <text x="226" y="72" class="mono" font-size="9.8" fill="#475569">up to 152K tokens, 66 frames SP2</text>
+            </g>
+          </g>
+
+          <!-- RIGHT COLUMN: MULTI-SOURCE DATA SCALING PLOT -->
+          <g id="a4-right">
+            <text x="548" y="156" class="mono" font-size="10.8" font-weight="700" fill="#2563EB" letter-spacing="1.2">MULTI-SOURCE DATA SCALING TRAJECTORY</text>
+            <text id="a4-scaleTag" x="1144" y="156" class="mono" font-size="11.5" font-weight="700" fill="#0D9488" text-anchor="end">0 samples</text>
+
+            <g transform="translate(548,176)">
+              <!-- Subtle horizontal gridlines -->
+              <g stroke="#E2E8F0" stroke-width="1" stroke-dasharray="4 4">
+                <line x1="50" y1="44" x2="574" y2="44"/>
+                <line x1="50" y1="118" x2="574" y2="118"/>
+                <line x1="50" y1="192" x2="574" y2="192"/>
+              </g>
+              <!-- Crisp publication axes -->
+              <line x1="50" y1="26" x2="50" y2="266" stroke="#1E293B" stroke-width="1.4"/>
+              <line x1="50" y1="266" x2="574" y2="266" stroke="#1E293B" stroke-width="1.4"/>
+              <text x="40" y="48" class="mono" font-size="10" fill="#475569" text-anchor="end">120K</text>
+              <text x="40" y="122" class="mono" font-size="10" fill="#475569" text-anchor="end">80K</text>
+              <text x="40" y="196" class="mono" font-size="10" fill="#475569" text-anchor="end">40K</text>
+              <text x="40" y="270" class="mono" font-size="10" fill="#475569" text-anchor="end">0</text>
+              <text x="-148" y="12" class="mono" font-size="9.5" font-weight="700" fill="#2563EB" text-anchor="middle" transform="rotate(-90)" letter-spacing="1">TRAJECTORY SAMPLES</text>
+
+              <!-- Exact Y = 266 - K * 1.85:
+                   4.1K  -> (82, 258.3)
+                   55.8K -> (234, 162.8)
+                   61.7K -> (382, 151.9)
+                   113.7K-> (532, 55.7) -->
+              <g clip-path="url(#clipScale)">
+                <path d="M82 258.3 C136 236, 184 182, 234 162.8 C286 144, 332 158, 382 151.9 C442 142, 488 92, 532 55.7 L532 266 L82 266 Z" fill="url(#gScaleFill)"/>
+                <!-- Soft blue-teal ribbon halo -->
+                <path d="M82 258.3 C136 236, 184 182, 234 162.8 C286 144, 332 158, 382 151.9 C442 142, 488 92, 532 55.7" fill="none" stroke="#2563EB" stroke-width="18" stroke-linecap="round" opacity="0.11"/>
+                <!-- Crisp cobalt-to-teal spine -->
+                <path d="M82 258.3 C136 236, 184 182, 234 162.8 C286 144, 332 158, 382 151.9 C442 142, 488 92, 532 55.7" fill="none" stroke="url(#gBrandAccent)" stroke-width="3.8" stroke-linecap="round"/>
+              </g>
+
+              <!-- 4 Milestone Nodes with Clean Direct Typography (no pill clutter!) -->
+              <g id="ms1" opacity="0">
+                <circle cx="82" cy="258.3" r="7.5" fill="#2563EB"/>
+                <text x="82" y="238" class="mono" font-size="12.5" font-weight="700" fill="#0F172A" text-anchor="middle">4.1K</text>
+                <text x="82" y="287" class="mono" font-size="10.5" font-weight="700" fill="#0F172A" text-anchor="middle">Compact</text>
+                <text x="82" y="302" class="ui" font-size="10" fill="#64748B" text-anchor="middle">LIBERO toy</text>
+              </g>
+
+              <g id="ms2" opacity="0">
+                <circle cx="234" cy="162.8" r="8.5" fill="#2563EB"/>
+                <text x="234" y="142" class="mono" font-size="12.5" font-weight="700" fill="#0F172A" text-anchor="middle">55.8K</text>
+                <text x="234" y="287" class="mono" font-size="10.5" font-weight="700" fill="#0F172A" text-anchor="middle">Expanded</text>
+                <text x="234" y="302" class="ui" font-size="10" fill="#64748B" text-anchor="middle">LIBERO mix</text>
+              </g>
+
+              <g id="ms3" opacity="0">
+                <circle cx="382" cy="151.9" r="9" fill="#0D9488"/>
+                <text x="382" y="131" class="mono" font-size="12.5" font-weight="700" fill="#0D9488" text-anchor="middle">61.7K</text>
+                <text x="382" y="287" class="mono" font-size="10.5" font-weight="700" fill="#0F172A" text-anchor="middle">Multi-Source</text>
+                <text x="382" y="302" class="ui" font-size="10" fill="#64748B" text-anchor="middle">+ CaPtain, EB, YAM</text>
+              </g>
+
+              <g id="ms4" opacity="0">
+                <!-- Concentric teal highlight ring -->
+                <circle id="ms4Halo" cx="532" cy="55.7" r="18" fill="none" stroke="#0D9488" stroke-width="1.8" opacity="0.85"/>
+                <circle cx="532" cy="55.7" r="10.5" fill="#0F172A"/>
+                <text x="532" y="27" class="mono" font-size="14" font-weight="700" fill="#0F172A" text-anchor="middle">113.7K+</text>
+                <text x="532" y="287" class="mono" font-size="10.5" font-weight="700" fill="#0D9488" text-anchor="middle">Full RUA Mix</text>
+                <text x="532" y="302" class="ui" font-size="10" fill="#475569" text-anchor="middle">+ ShareRUA, RoboCasa</text>
+              </g>
+            </g>
+          </g>
+
+          <!-- StarRUA Bottom Takeaway Callout Bar -->
+          <g id="a4-foot">
+            <rect x="56" y="514" width="1088" height="46" rx="7" fill="#EFF6FF" stroke="#BFDBFE"/>
+            <rect x="56" y="514" width="4.5" height="46" rx="2" fill="url(#gBrandAccent)"/>
+            <text x="76" y="542" class="mono" font-size="12" font-weight="700" fill="#2563EB">A BIG BET ON SFT</text>
+            <text x="218" y="542" class="ui" font-size="13.2" font-weight="500" fill="#0F172A">Start with a 5 GPU-h toy baseline, evaluate across three axes, and scale by mixing diverse RUA data.</text>
+            <text x="1126" y="542" class="mono" font-size="10.8" font-weight="600" fill="#2563EB" text-anchor="end">github.com/starVLA/starVLA</text>
+
+            <line x1="56" y1="576" x2="1144" y2="576" stroke="#E2E8F0" stroke-width="1"/>
+            <text x="56" y="601" class="ui" font-size="11.5" fill="#475569">Frozen dataset index and sequence parallelism support fast iteration across heterogeneous trajectory pools.</text>
+            <text x="1144" y="601" class="mono" font-size="10.5" fill="#64748B" text-anchor="end">StarRUA README · Sec. 4</text>
+          </g>
+        </g>
+      </svg>
+    </div>
+  </div>
+
+  <!-- 4-Theme Switcher Buttons Below Stage (auto-cycles sequentially by default; hidden when ?record=1) -->
+  <div class="theme-dock" id="themeDock" role="tablist" aria-label="Switch StarRUA overview theme">
+    <button class="tbtn" type="button" role="tab" data-act="0" onclick="jumpAct(0)">
+      <div class="tbtn-top"><span class="tbtn-num">01 / OVERVIEW</span><span class="tbtn-tag">4.4s</span></div>
+      <div class="tbtn-title">Teach an Open VLM</div>
+      <div class="tbtn-sub">Closed-loop robot arm control</div>
+      <div class="tbtn-prog"><i id="tp0"></i></div>
+    </button>
+    <button class="tbtn" type="button" role="tab" data-act="1" onclick="jumpAct(1)">
+      <div class="tbtn-top"><span class="tbtn-num">02 / QUICK START</span><span class="tbtn-tag">5.4s</span></div>
+      <div class="tbtn-title">Toy LIBERO → Fast SFT</div>
+      <div class="tbtn-sub">4.1K trajectories · 5 GPU-h</div>
+      <div class="tbtn-prog"><i id="tp1"></i></div>
+    </button>
+    <button class="tbtn" type="button" role="tab" data-act="2" onclick="jumpAct(2)">
+      <div class="tbtn-top"><span class="tbtn-num">03 / EVALUATION</span><span class="tbtn-tag">5.6s</span></div>
+      <div class="tbtn-title">Multi-Axis Eval &amp; Scaling</div>
+      <div class="tbtn-sub">5-way OOD transfer &amp; VLM QA</div>
+      <div class="tbtn-prog"><i id="tp2"></i></div>
+    </button>
+    <button class="tbtn" type="button" role="tab" data-act="3" onclick="jumpAct(3)">
+      <div class="tbtn-top"><span class="tbtn-num">04 / DATA SCALING</span><span class="tbtn-tag">4.6s</span></div>
+      <div class="tbtn-title">Scale Diverse RUA Data</div>
+      <div class="tbtn-sub">4.1K → 113.7K+ trajectory mix</div>
+      <div class="tbtn-prog"><i id="tp3"></i></div>
+    </button>
+  </div>
+
+  <!-- Playback Controls (hidden when ?record=1) -->
+  <div class="ctrl-bar" id="ctrlBar">
+    <div class="ctrl-left">
+      <button class="cbtn pri" id="playPauseBtn">❚❚ Pause</button>
+      <button class="cbtn" id="prevBtn" title="Previous theme (←)">← Prev</button>
+      <button class="cbtn" id="nextBtn" title="Next theme (→)">Next →</button>
+      <button class="cbtn on" id="modeBtn" title="Toggle auto-sequential vs loop current theme">Auto-cycle 1→4</button>
+    </div>
+    <input class="scrubber" id="scrubber" type="range" min="0" max="20" step="0.02" value="0" aria-label="Timeline scrubber">
+    <span class="time-lbl" id="timeLbl">0.0s / 20.0s</span>
+  </div>
+</div>
+
+<script>
+const DURATION = 20.0;
+const ACTS = [
+  { id: 'act0', start: 0.0,  end: 4.4  },
+  { id: 'act1', start: 4.4,  end: 9.8  },
+  { id: 'act2', start: 9.8,  end: 15.4 },
+  { id: 'act3', start: 15.4, end: 20.0 },
+];
+
+const $ = id => document.getElementById(id);
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const lerp = (a, b, p) => a + (b - a) * clamp01(p);
+const easeOut = x => 1 - Math.pow(1 - clamp01(x), 3);
+const easeInOut = x => { const t = clamp01(x); return t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2; };
+const seg = (t, t0, dur) => clamp01((t - t0) / Math.max(0.001, dur));
+
+const chapEls = [...document.querySelectorAll('.chap')];
+const dockBtns = [...document.querySelectorAll('.tbtn')];
+const dockProgs = [0, 1, 2, 3].map(i => $(`tp${i}`));
+const actEls = ACTS.map(a => $(a.id));
+
+// Mode detection (?record=1 for deterministic headless GIF capture; &act=0..3 for single-theme standalone GIF)
+const params = new URLSearchParams(location.search);
+const isRecord = params.get('record') === '1';
+const actParam = params.get('act');
+const isolatedAct = (actParam !== null && ['0','1','2','3'].includes(actParam)) ? Number(actParam) : null;
+if (isRecord) {
+  document.body.classList.remove('interactive');
+  document.body.classList.add('record');
+}
+
+function setReveal(id, p, dy = 12) {
+  const el = $(id);
+  if (!el) return;
+  const e = easeOut(p);
+  el.setAttribute('opacity', e.toFixed(4));
+  el.setAttribute('transform', `translate(0, ${((1 - e) * dy).toFixed(2)})`);
+}
+
+function solveRobotArm(tx, tz, gripW, holdingCube, cubeX, cubeZ) {
+  // Base joint at (806, 336); L1=124, L2=124 -> elbow strictly within y=[212..281] inside viewport y=[148..460]
+  const bx = 806, by = 336;
+  const wx = tx, wy = tz - 34;
+  const dx = wx - bx, dy = wy - by;
+  const L1 = 124, L2 = 124;
+  const d = Math.min(Math.hypot(dx, dy), L1 + L2 - 1);
+  const ang = Math.atan2(dy, dx);
+  const cosB = Math.max(-1, Math.min(1, (L1*L1 + d*d - L2*L2) / (2 * L1 * d)));
+  const b = Math.acos(cosB);
+  const ex = bx + L1 * Math.cos(ang - b);
+  const ey = by + L1 * Math.sin(ang - b);
+
+  $('armL1').setAttribute('x2', ex.toFixed(1));
+  $('armL1').setAttribute('y2', ey.toFixed(1));
+  $('armL2').setAttribute('x1', ex.toFixed(1));
+  $('armL2').setAttribute('y1', ey.toFixed(1));
+  $('armL2').setAttribute('x2', wx.toFixed(1));
+  $('armL2').setAttribute('y2', wy.toFixed(1));
+  $('armJ1').setAttribute('cx', ex.toFixed(1));
+  $('armJ1').setAttribute('cy', ey.toFixed(1));
+  $('armWrist').setAttribute('cx', wx.toFixed(1));
+  $('armWrist').setAttribute('cy', wy.toFixed(1));
+
+  $('armStem').setAttribute('x1', wx.toFixed(1));
+  $('armStem').setAttribute('y1', wy.toFixed(1));
+  $('armStem').setAttribute('x2', wx.toFixed(1));
+  $('armStem').setAttribute('y2', (wy + 16).toFixed(1));
+
+  const half = gripW / 2;
+  const palmY = wy + 16;
+  $('armPalm').setAttribute('x1', (wx - half - 2).toFixed(1));
+  $('armPalm').setAttribute('y1', palmY.toFixed(1));
+  $('armPalm').setAttribute('x2', (wx + half + 2).toFixed(1));
+  $('armPalm').setAttribute('y2', palmY.toFixed(1));
+  $('armFL').setAttribute('x1', (wx - half).toFixed(1));
+  $('armFL').setAttribute('y1', palmY.toFixed(1));
+  $('armFL').setAttribute('x2', (wx - half).toFixed(1));
+  $('armFL').setAttribute('y2', (palmY + 20).toFixed(1));
+  $('armFR').setAttribute('x1', (wx + half).toFixed(1));
+  $('armFR').setAttribute('y1', palmY.toFixed(1));
+  $('armFR').setAttribute('x2', (wx + half).toFixed(1));
+  $('armFR').setAttribute('y2', (palmY + 20).toFixed(1));
+
+  const cx = holdingCube ? tx : cubeX;
+  const cz = holdingCube ? tz : cubeZ;
+  $('a1-cube').setAttribute('transform', `translate(${(cx - 1030).toFixed(1)}, ${(cz - 366).toFixed(1)})`);
+}
+
+function evalCubicBezier(p0, p1, p2, p3, u) {
+  const mu = 1 - u;
+  return [
+    mu*mu*mu*p0[0] + 3*mu*mu*u*p1[0] + 3*mu*u*u*p2[0] + u*u*u*p3[0],
+    mu*mu*mu*p0[1] + 3*mu*mu*u*p1[1] + 3*mu*u*u*p2[1] + u*u*u*p3[1],
+  ];
+}
+
+function renderAt(rawT) {
+  let t;
+  let activeIdx = 0;
+
+  if (isolatedAct !== null) {
+    // Standalone single-theme loop mode (?record=1&act=0..3)
+    const a = ACTS[isolatedAct];
+    const dur = a.end - a.start;
+    const localT = ((rawT % dur) + dur) % dur;
+    t = a.start + localT;
+    activeIdx = isolatedAct;
+    $('stageProgFill').style.width = ((localT / dur) * 100).toFixed(2) + '%';
+    ACTS.forEach((_, i) => {
+      actEls[i].setAttribute('opacity', i === isolatedAct ? '1' : '0');
+    });
+  } else {
+    t = ((rawT % DURATION) + DURATION) % DURATION;
+    $('stageProgFill').style.width = ((t / DURATION) * 100).toFixed(2) + '%';
+    const scrub = $('scrubber');
+    if (scrub && document.activeElement !== scrub) scrub.value = t.toFixed(2);
+    const tlbl = $('timeLbl');
+    if (tlbl) tlbl.textContent = `${t.toFixed(1)}s / ${DURATION.toFixed(1)}s`;
+
+    ACTS.forEach((a, i) => {
+      const fadeIn = i === 0 ? 1.0 : seg(t, a.start, 0.28);
+      const fadeOut = i === ACTS.length - 1 ? 1.0 - seg(t, DURATION - 0.28, 0.28) : 1.0 - seg(t, a.end - 0.24, 0.24);
+      const alpha = (t >= a.start && t < a.end)
+        ? Math.min(fadeIn, fadeOut)
+        : (i === 0 && t > DURATION - 0.28 ? seg(t, DURATION - 0.28, 0.28) : 0);
+      actEls[i].setAttribute('opacity', clamp01(alpha).toFixed(4));
+      if (t >= a.start && t < a.end) activeIdx = i;
+    });
+  }
+
+  chapEls.forEach((c, i) => {
+    c.classList.toggle('active', i === activeIdx);
+    c.classList.toggle('done', i < activeIdx);
+  });
+  dockBtns.forEach((b, i) => {
+    b.classList.toggle('active', i === activeIdx);
+    b.classList.toggle('done', i < activeIdx);
+    b.setAttribute('aria-selected', i === activeIdx ? 'true' : 'false');
+    const fill = dockProgs[i];
+    if (fill) {
+      if (i < activeIdx) {
+        fill.style.width = '100%';
+      } else if (i === activeIdx) {
+        const a = ACTS[i];
+        const frac = clamp01((t - a.start) / (a.end - a.start));
+        fill.style.width = (frac * 100).toFixed(1) + '%';
+      } else {
+        fill.style.width = '0%';
+      }
+    }
+  });
+
+  // ==================== SCENE 1 (0.0 – 4.4s) ====================
+  const t1 = t - ACTS[0].start;
+  setReveal('a1-head',  seg(t1, 0.0, 0.35), 8);
+  setReveal('a1-left',  seg(t1, 0.10, 0.38), 10);
+  setReveal('a1-mid',   seg(t1, 0.22, 0.38), 8);
+  setReveal('a1-right', seg(t1, 0.30, 0.38), 10);
+  setReveal('a1-foot',  seg(t1, 0.50, 0.35), 6);
+
+  // Subtle VLM neural lattice motion
+  const pulse = 0.5 + 0.5 * Math.sin(t * 4.5);
+  $('vlmRing1').setAttribute('transform', `rotate(${(t * 18).toFixed(1)})`);
+  $('vlmN2').setAttribute('r', (5.6 + 1.5 * pulse).toFixed(2));
+  $('vlmOrbit1').setAttribute('transform', `translate(0, ${(Math.sin(t*2.1)*2.8).toFixed(1)})`);
+  $('vlmOrbit2').setAttribute('transform', `translate(0, ${(Math.cos(t*2.1)*2.8).toFixed(1)})`);
+  $('vlmOrbit3').setAttribute('transform', `translate(0, ${(Math.cos(t*2.0+1)*2.8).toFixed(1)})`);
+  $('vlmOrbit4').setAttribute('transform', `translate(0, ${(Math.sin(t*2.0+1)*2.8).toFixed(1)})`);
+
+  // Flowing signal beads along closed loop
+  const uF1 = (t * 0.62) % 1, uF2 = (t * 0.62 + 0.5) % 1;
+  const f1 = evalCubicBezier([392,260], [468,228], [646,228], [722,260], uF1);
+  const f2 = evalCubicBezier([392,260], [468,228], [646,228], [722,260], uF2);
+  $('a1-fwd1').setAttribute('cx', f1[0].toFixed(1)); $('a1-fwd1').setAttribute('cy', f1[1].toFixed(1));
+  $('a1-fwd2').setAttribute('cx', f2[0].toFixed(1)); $('a1-fwd2').setAttribute('cy', f2[1].toFixed(1));
+
+  const uR1 = (t * 0.62 + 0.22) % 1, uR2 = (t * 0.62 + 0.72) % 1;
+  const r1 = evalCubicBezier([722,364], [646,396], [468,396], [392,364], uR1);
+  const r2 = evalCubicBezier([722,364], [646,396], [468,396], [392,364], uR2);
+  $('a1-ret1').setAttribute('cx', r1[0].toFixed(1)); $('a1-ret1').setAttribute('cy', r1[1].toFixed(1));
+  $('a1-ret2').setAttribute('cx', r2[0].toFixed(1)); $('a1-ret2').setAttribute('cy', r2[1].toFixed(1));
+
+  // Sliding marker along trajectory filmstrip (o1 -> r1,a1 -> o2 -> r2,a2)
+  const stripPositions = [[14, 46], [76, 54], [146, 46], [208, 54]];
+  const spIdx = Math.min(3, Math.floor(clamp01(t1 / 3.4) * 4));
+  $('stripMarker').setAttribute('x', stripPositions[spIdx][0]);
+  $('stripMarker').setAttribute('width', stripPositions[spIdx][1]);
+
+  // Kinematic 4-phase robot pick-and-place
+  let ax = 968, az = 304, gw = 44, hold = false, cx = 1030, cz = 366, stxt = 'Observing';
+  let ripOp = 0, ripR = 12;
+  if (t1 < 1.15) {
+    const p = easeInOut(seg(t1, 0.15, 1.00));
+    ax = lerp(968, 1030, p);
+    az = lerp(304, 366, p);
+    gw = 44;
+    stxt = 'Reaching';
+  } else if (t1 < 1.65) {
+    const p = easeInOut(seg(t1, 1.15, 0.45));
+    ax = 1030; az = 366;
+    gw = lerp(44, 30, p);
+    hold = p > 0.7;
+    stxt = 'Grasping';
+  } else if (t1 < 3.05) {
+    const p = easeInOut(seg(t1, 1.65, 1.40));
+    ax = lerp(1030, 912, p);
+    az = lerp(366, 368, p) - Math.sin(p * Math.PI) * 78;
+    gw = 30; hold = true;
+    stxt = 'Placing';
+  } else {
+    const p = easeOut(seg(t1, 3.05, 0.50));
+    ax = 912;
+    az = lerp(368, 314, p);
+    gw = lerp(30, 44, p);
+    hold = false; cx = 912; cz = 370;
+    stxt = 'Placed';
+    const rp = seg(t1, 3.12, 0.90);
+    ripR = 14 + rp * 44;
+    ripOp = (1 - rp) * 0.80;
+  }
+  solveRobotArm(ax, az, gw, hold, cx, cz);
+  $('a1-armStatus').textContent = stxt;
+  $('a1-armStatus').setAttribute('fill', stxt === 'Placed' ? '#0D9488' : '#EA580C');
+  $('armRipple').setAttribute('r', ripR.toFixed(1));
+  $('armRipple').setAttribute('opacity', ripOp.toFixed(3));
+
+  // ==================== SCENE 2 (4.4 – 9.8s) ====================
+  const t2 = t - ACTS[1].start;
+  setReveal('a2-head',  seg(t2, 0.0, 0.35), 8);
+  setReveal('a2-left',  seg(t2, 0.12, 0.38), 10);
+  setReveal('a2-conn',  seg(t2, 1.15, 0.30), 0);
+  setReveal('a2-right', seg(t2, 0.95, 0.40), 10);
+  setReveal('a2-foot',  seg(t2, 0.45, 0.35), 6);
+
+  // Flowing dataset beads down the funnel
+  const fo = (t * 0.80) % 1;
+  const o1 = evalCubicBezier([128,260], [128,296], [290,282], [290,318], fo);
+  const o3 = evalCubicBezier([452,260], [452,296], [290,282], [290,318], (fo + 0.33) % 1);
+  $('a2-orb1').setAttribute('cx', o1[0].toFixed(1)); $('a2-orb1').setAttribute('cy', o1[1].toFixed(1));
+  $('a2-orb2').setAttribute('cy', lerp(260, 318, (fo + 0.66) % 1).toFixed(1));
+  $('a2-orb3').setAttribute('cx', o3[0].toFixed(1)); $('a2-orb3').setAttribute('cy', o3[1].toFixed(1));
+
+  // Rolling baseline dataset counters
+  const dp = easeOut(seg(t2, 0.30, 1.15));
+  $('a2-cntEp').textContent = Math.round(4147 * dp).toLocaleString();
+  $('a2-cntTurn').textContent = Math.round(41557 * dp).toLocaleString();
+  $('a2-cntImg').textContent = Math.round(83114 * dp).toLocaleString();
+
+  // Feed bead across center divider
+  $('a2-feedDot').setAttribute('cx', lerp(532, 574, (t * 1.05) % 1).toFixed(1));
+
+  // Racing stopwatch + pulsing GPU utilization bars + self-drawing loss curve
+  const tp = easeOut(seg(t2, 1.40, 2.30));
+  const totalMins = Math.round(160 * tp);
+  const hh = Math.floor(totalMins / 60), mm = totalMins % 60;
+  $('a2-clock').textContent = `2 GPUs × ${hh}h ${String(mm).padStart(2, '0')}m`;
+  $('a2-gpuh').textContent = tp >= 0.99
+    ? '≈ 5 GPU-hours (2.38× faster throughput)'
+    : `≈ ${(5.3 * tp).toFixed(1)} GPU-hours (2.38× faster throughput)`;
+
+  const gpuAct1 = 20 + 18 * (0.5 + 0.5 * Math.sin(t * 8.0));
+  const gpuAct2 = 20 + 18 * (0.5 + 0.5 * Math.cos(t * 8.0 + 0.9));
+  $('gpuBar1').setAttribute('width', gpuAct1.toFixed(1));
+  $('gpuBar2').setAttribute('width', gpuAct2.toFixed(1));
+
+  const lp = easeInOut(seg(t2, 1.50, 2.35));
+  $('lossClipRect').setAttribute('width', (54 + lp * 478).toFixed(1));
+  let dotX = 54, dotY = 46;
+  if (lp <= 0.5) {
+    const pt = evalCubicBezier([54,46], [122,54], [174,92], [254,108], lp * 2);
+    dotX = pt[0]; dotY = pt[1];
+  } else {
+    const pt = evalCubicBezier([254,108], [344,122], [434,125], [526,127], (lp - 0.5) * 2);
+    dotX = pt[0]; dotY = pt[1];
+  }
+  $('a2-lossDot').setAttribute('cx', dotX.toFixed(1));
+  $('a2-lossDot').setAttribute('cy', dotY.toFixed(1));
+  $('a2-stepLbl').textContent = `Epoch ${(lp * 1.0).toFixed(1)} · ${Math.round(8124 * Math.min(1, lp * 1.6)).toLocaleString()} tok/s`;
+
+  // ==================== SCENE 3 (9.8 – 15.4s) ====================
+  const t3 = t - ACTS[2].start;
+  setReveal('a3-head', seg(t3, 0.0, 0.35), 8);
+  setReveal('a3-hub',  seg(t3, 0.12, 0.32), 6);
+  setReveal('a3-c1',   seg(t3, 0.25, 0.38), 10);
+  setReveal('a3-c2',   seg(t3, 0.40, 0.38), 10);
+  setReveal('a3-c3',   seg(t3, 0.58, 0.38), 10);
+  setReveal('a3-foot', seg(t3, 0.65, 0.35), 6);
+
+  // Flowing pulse beads down from hub into 3 columns
+  const bp = (t * 0.80) % 1;
+  const b1 = evalCubicBezier([510,142], [400,154], [224,150], [210,174], bp);
+  const b3 = evalCubicBezier([690,142], [800,154], [976,150], [990,174], (bp + 0.33) % 1);
+  $('a3-beam1').setAttribute('cx', b1[0].toFixed(1)); $('a3-beam1').setAttribute('cy', b1[1].toFixed(1));
+  $('a3-beam2').setAttribute('cy', lerp(142, 174, (bp + 0.66) % 1).toFixed(1));
+  $('a3-beam3').setAttribute('cx', b3[0].toFixed(1)); $('a3-beam3').setAttribute('cy', b3[1].toFixed(1));
+
+  const animDual = (r9, r35, lbl, v9, v35, maxW, st, sep) => {
+    const p9 = easeOut(seg(t3, st, 0.68));
+    const p35 = easeOut(seg(t3, st + 0.14, 0.78));
+    $(r9).setAttribute('width', (maxW * (v9 / 100) * p9).toFixed(1));
+    $(r35).setAttribute('width', (maxW * (v35 / 100) * p35).toFixed(1));
+    $(lbl).textContent = `${Math.round(v9 * p9)}% ${sep} ${Math.round(v35 * p35)}%`;
+  };
+  animDual('r-g9', 'r-g35', 'v-g', 56, 68, 316, 0.52, '/');
+  animDual('r-s9', 'r-s35', 'v-s', 76, 87, 316, 0.74, '/');
+  animDual('r-o9', 'r-o35', 'v-o', 76, 97, 316, 0.96, '/');
+
+  animDual('r-l9',  'r-l35',  'v-l',  12, 49, 360, 0.80, '→');
+  animDual('r-pl9', 'r-pl35', 'v-pl', 39, 64, 360, 1.12, '→');
+  animDual('r-pr9', 'r-pr35', 'v-pr', 63, 63, 360, 1.44, '→');
+  animDual('r-va9', 'r-va35', 'v-va', 16, 29, 360, 1.76, '→');
+  animDual('r-rl9', 'r-rl35', 'v-rl', 2,  17, 360, 2.08, '→');
+
+  const C = 175.93;
+  const animRing = (rid, vid, pct, st) => {
+    const p = easeOut(seg(t3, st, 0.88));
+    $(rid).setAttribute('stroke-dashoffset', (C * (1 - (pct / 100) * p)).toFixed(2));
+    $(vid).textContent = (pct * p).toFixed(1) + '%';
+  };
+  animRing('ring-gsm',  'v-gsm',  97.0, 1.15);
+  animRing('ring-mmlu', 'v-mmlu', 83.2, 1.45);
+  animRing('ring-rw',   'v-rw',   79.7, 1.75);
+
+  // ==================== SCENE 4 (15.4 – 20.0s) ====================
+  const t4 = t - ACTS[3].start;
+  setReveal('a4-head',  seg(t4, 0.0, 0.35), 8);
+  setReveal('a4-left',  seg(t4, 0.10, 0.38), 10);
+  setReveal('a4-right', seg(t4, 0.22, 0.40), 10);
+  setReveal('a4-foot',  seg(t4, 1.45, 0.42), 8);
+
+  const bricks = ['brick1','brick2','brick3','brick4','brick5','brick6'];
+  bricks.forEach((bid, idx) => {
+    const bp2 = easeOut(seg(t4, 0.22 + idx * 0.14, 0.38));
+    const el = $(bid);
+    el.setAttribute('opacity', bp2.toFixed(4));
+    el.setAttribute('transform', `translate(0, ${((1 - bp2) * -12).toFixed(2)})`);
+  });
+
+  // Smooth wide-halo scaling curve draw
+  const sp = easeInOut(seg(t4, 0.55, 2.25));
+  $('scaleClipRect').setAttribute('width', (82 + sp * 476).toFixed(1));
+  $('a4-scaleTag').textContent = `${Math.round(113696 * sp).toLocaleString()} samples`;
+
+  $('ms1').setAttribute('opacity', easeOut(seg(t4, 0.62, 0.34)).toFixed(4));
+  $('ms2').setAttribute('opacity', easeOut(seg(t4, 1.22, 0.34)).toFixed(4));
+  $('ms3').setAttribute('opacity', easeOut(seg(t4, 1.82, 0.34)).toFixed(4));
+  $('ms4').setAttribute('opacity', easeOut(seg(t4, 2.40, 0.38)).toFixed(4));
+  // Subtle breathing pulse on final gold halo ring
+  $('ms4Halo').setAttribute('r', (17.5 + 2.2 * (0.5 + 0.5 * Math.sin(t * 4.0))).toFixed(1));
+}
+
+window.__DURATION = DURATION;
+window.__ACT_DURATION = isolatedAct !== null ? (ACTS[isolatedAct].end - ACTS[isolatedAct].start) : DURATION;
+window.__seekTo = function(t) { renderAt(t); return true; };
+
+let playing = !isRecord;
+let autoCycle = true;
+let lockedAct = 0;
+let curT = 0;
+let lastTs = null;
+
+function currentActIdx() {
+  for (let i = 0; i < ACTS.length; i++) {
+    if (curT >= ACTS[i].start && curT < ACTS[i].end) return i;
+  }
+  return 0;
+}
+
+function jumpAct(idx) {
+  const safe = ((idx % ACTS.length) + ACTS.length) % ACTS.length;
+  lockedAct = safe;
+  // When playing: start right after cross-fade (0.30s) so the scene is crisp while counters/charts animate fresh.
+  // When paused: jump to the settled peak frame so manual browsing shows complete figures immediately.
+  curT = playing ? (ACTS[safe].start + 0.30) : (ACTS[safe].end - 0.65);
+  lastTs = null;
+  if (!isRecord && history.replaceState) {
+    try { history.replaceState(null, '', `#${safe + 1}`); } catch {}
+  }
+  renderAt(curT);
+}
+
+const playPauseBtn = $('playPauseBtn');
+const prevBtn = $('prevBtn');
+const nextBtn = $('nextBtn');
+const modeBtn = $('modeBtn');
+const scrubber = $('scrubber');
+
+if (playPauseBtn) {
+  playPauseBtn.onclick = () => {
+    playing = !playing;
+    playPauseBtn.textContent = playing ? '❚❚ Pause' : '▶ Play';
+    lastTs = null;
+  };
+}
+if (prevBtn) prevBtn.onclick = () => jumpAct(currentActIdx() - 1);
+if (nextBtn) nextBtn.onclick = () => jumpAct(currentActIdx() + 1);
+if (modeBtn) {
+  modeBtn.onclick = () => {
+    autoCycle = !autoCycle;
+    lockedAct = currentActIdx();
+    modeBtn.textContent = autoCycle ? 'Auto-cycle 1→4' : 'Loop current';
+    modeBtn.classList.toggle('on', autoCycle);
+  };
+}
+if (scrubber) {
+  scrubber.oninput = () => {
+    curT = parseFloat(scrubber.value);
+    lockedAct = currentActIdx();
+    renderAt(curT);
+  };
+}
+
+// Keyboard shortcuts: 1-4 jump themes, Left/Right prev/next, Space pause/play
+window.addEventListener('keydown', ev => {
+  if (isRecord) return;
+  if (ev.key >= '1' && ev.key <= '4') { jumpAct(Number(ev.key) - 1); }
+  else if (ev.key === 'ArrowRight') { jumpAct(currentActIdx() + 1); }
+  else if (ev.key === 'ArrowLeft') { jumpAct(currentActIdx() - 1); }
+  else if (ev.key === ' ') { ev.preventDefault(); if (playPauseBtn) playPauseBtn.click(); }
+});
+
+// Support deep link via #1..#4 or ?step=1..4
+if (!isRecord && isolatedAct === null) {
+  const stepQ = params.get('step') || (location.hash ? location.hash.slice(1) : '');
+  if (['1','2','3','4'].includes(stepQ)) {
+    const idx = Number(stepQ) - 1;
+    lockedAct = idx;
+    curT = ACTS[idx].start + 0.32;
+  }
+}
+
+function tick(ts) {
+  if (!isRecord) {
+    if (playing) {
+      if (lastTs !== null) {
+        const dt = (ts - lastTs) / 1000;
+        if (autoCycle) {
+          curT = (curT + dt) % DURATION;
+        } else {
+          const a = ACTS[lockedAct];
+          const dur = a.end - a.start;
+          curT = a.start + (((curT - a.start + dt) % dur) + dur) % dur;
+        }
+      }
+      lastTs = ts;
+      renderAt(curT);
+    }
+    requestAnimationFrame(tick);
+  }
+}
+
+renderAt(curT);
+if (!isRecord && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  requestAnimationFrame(tick);
+} else if (!isRecord) {
+  curT = 14.0; renderAt(curT); playing = false;
+  if (playPauseBtn) playPauseBtn.textContent = '▶ Play';
+}
+</script>
+</body>
+</html>

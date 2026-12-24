@@ -1,0 +1,460 @@
+diff --git a/verl/models/transformers/monkey_patch.py b/verl/models/transformers/monkey_patch.py
+index 27e1884..35e02c1 100644
+--- a/verl/models/transformers/monkey_patch.py
++++ b/verl/models/transformers/monkey_patch.py
+@@ -517,8 +517,10 @@ def apply_monkey_patch(
+         )
+ 
+         from verl.models.transformers.qwen3_5 import (
++            drop_conv_autotune_length_key,
+             fast_pos_embed_interpolate,
+             forward_with_normal_backend,
++            patch_vision_model_for_ulysses_sharding,
+             qwen3_5_base_forward,
+             qwen3_5_decoder_layer_forward,
+             qwen3_5_gated_delta_net_forward,
+@@ -540,6 +542,11 @@ def apply_monkey_patch(
+         if ulysses_sp_size > 1:
+             patch_vlm_for_ulysses_input_slicing(Qwen3_5TextModel)
+             patch_vlm_for_ulysses_input_slicing(Qwen3_5MoeTextModel)
++            patch_vision_model_for_ulysses_sharding(Qwen3_5VisionModel)
++            patch_vision_model_for_ulysses_sharding(Qwen3_5MoeVisionModel)
++
++        # Step 3: the training-step kernels
++        drop_conv_autotune_length_key()
+ 
+     if use_remove_padding or ulysses_sp_size > 1:
+         if hasattr(module, "_flash_attention_forward"):  # transformers <= 4.47.1 or legacy models
+diff --git a/verl/models/transformers/qwen3_5.py b/verl/models/transformers/qwen3_5.py
+index 0e2bb90..325cb18 100644
+--- a/verl/models/transformers/qwen3_5.py
++++ b/verl/models/transformers/qwen3_5.py
+@@ -27,6 +27,7 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import (
+     Qwen3_5CausalLMOutputWithPast,
+     Qwen3_5ForConditionalGeneration,
+ )
++from transformers.utils import is_causal_conv1d_available
+ 
+ from verl.utils.ulysses import (
+     get_ulysses_sequence_parallel_group,
+@@ -122,7 +123,10 @@ def _prepend_cp_conv_prefix(mixed_qkv: torch.Tensor, cp_context) -> tuple[torch.
+     if valid_prefix_len < prefix_len:
+         prefix = prefix.clone()
+         prefix[..., : prefix_len - valid_prefix_len] = 0
+-    return torch.cat((prefix, mixed_qkv), dim=-1), prefix_len
++    # assembled token-major: the projection wrote mixed_qkv that way and the FLA convolution reads it that way, so the
++    # halo costs one small copy instead of two full ones
++    packed = torch.cat((prefix.transpose(1, 2), mixed_qkv.transpose(1, 2)), dim=1)
++    return packed.transpose(1, 2), prefix_len
+ 
+ 
+ def _as_channel_last_conv1d_input(x: torch.Tensor) -> torch.Tensor:
+@@ -143,19 +147,43 @@ def _prepare_cp_conv_seq_idx(
+     return torch.cat((prefix_idx, seq_idx), dim=1)
+ 
+ 
+-def _packed_causal_conv1d_fallback(
++def _packed_causal_conv1d(
+     self,
+     mixed_qkv: torch.Tensor,
+     cu_seqlens: torch.LongTensor,
+     cu_seqlens_cpu: Optional[torch.LongTensor] = None,
+ ):
+-    outputs = []
+-    for (segment,) in _split_packed_args(cu_seqlens, (mixed_qkv,), cu_seqlens_cpu=cu_seqlens_cpu, dim=2):
+-        outputs.append(F.silu(self.conv1d(segment)[:, :, : segment.shape[-1]]))
+-    return torch.cat(outputs, dim=-1)
++    """The short convolution over a packed batch with FLA's Triton kernel: one launch, not an nn.Conv1d per sequence."""
++    from fla.modules.conv import causal_conv1d
++
++    # activation=None and SiLU on the bf16 output: fusing SiLU into the fp32 accumulator would move the rounding
++    # point of every mixer away from the nn.Conv1d path (the model amplifies rounding-level changes in its early layers)
++    output, _ = causal_conv1d(
++        x=mixed_qkv.transpose(1, 2).contiguous(),
++        weight=self.conv1d.weight.squeeze(1),
++        bias=self.conv1d.bias,
++        activation=None,
++        cu_seqlens=cu_seqlens,
++        cu_seqlens_cpu=cu_seqlens_cpu,
++    )
++    return F.silu(output).transpose(1, 2)
++
++
++def drop_conv_autotune_length_key():
++    """Keeps FLA from re-tuning its convolution kernels per packed length: the tiling depends on D and W only."""
++    from fla.modules.conv.triton import kernels
+ 
++    for kernel in (kernels.causal_conv1d_fwd_kernel, kernels.causal_conv1d_bwd_kernel):
++        tuner = kernel
++        while not hasattr(tuner, "keys") and hasattr(tuner, "fn"):
++            tuner = tuner.fn
++        if hasattr(tuner, "keys"):
++            tuner.keys = [key for key in tuner.keys if key != "NB"]
+ 
+-def _packed_chunk_gated_delta_rule(self, query, key, value, g, beta, cu_seqlens, cu_seqlens_cpu, cp_context=None):
++
++def _packed_chunk_gated_delta_rule(
++    chunk_gated_delta_rule, query, key, value, g, beta, cu_seqlens, cu_seqlens_cpu, cp_context=None
++):
+     kwargs = {
+         "g": g,
+         "beta": beta,
+@@ -164,19 +192,19 @@ def _packed_chunk_gated_delta_rule(self, query, key, value, g, beta, cu_seqlens,
+         "use_qk_l2norm_in_kernel": True,
+     }
+     if cu_seqlens is None:
+-        return self.chunk_gated_delta_rule(query, key, value, **kwargs)
++        return chunk_gated_delta_rule(query, key, value, **kwargs)
+ 
+     if cp_context is not None:
+-        if not _call_accepts_kwarg(self.chunk_gated_delta_rule, "cp_context"):
++        if not _call_accepts_kwarg(chunk_gated_delta_rule, "cp_context"):
+             raise NotImplementedError("Qwen3.5 Ulysses SP requires FLA chunk_gated_delta_rule cp_context support.")
+         kwargs["cp_context"] = cp_context
+-        return self.chunk_gated_delta_rule(query, key, value, **kwargs)
++        return chunk_gated_delta_rule(query, key, value, **kwargs)
+ 
+-    if _call_accepts_kwarg(self.chunk_gated_delta_rule, "cu_seqlens"):
++    if _call_accepts_kwarg(chunk_gated_delta_rule, "cu_seqlens"):
+         kwargs["cu_seqlens"] = cu_seqlens
+-        if _call_accepts_kwarg(self.chunk_gated_delta_rule, "cu_seqlens_cpu"):
++        if _call_accepts_kwarg(chunk_gated_delta_rule, "cu_seqlens_cpu"):
+             kwargs["cu_seqlens_cpu"] = cu_seqlens_cpu
+-        return self.chunk_gated_delta_rule(query, key, value, **kwargs)
++        return chunk_gated_delta_rule(query, key, value, **kwargs)
+ 
+     outputs = []
+     for q_i, k_i, v_i, g_i, beta_i in _split_packed_args(
+@@ -185,7 +213,7 @@ def _packed_chunk_gated_delta_rule(self, query, key, value, g, beta, cu_seqlens,
+         split_kwargs = dict(kwargs)
+         split_kwargs["g"] = g_i
+         split_kwargs["beta"] = beta_i
+-        out_i, _ = self.chunk_gated_delta_rule(q_i, k_i, v_i, **split_kwargs)
++        out_i, _ = chunk_gated_delta_rule(q_i, k_i, v_i, **split_kwargs)
+         outputs.append(out_i)
+     return torch.cat(outputs, dim=1), None
+ 
+@@ -203,6 +231,22 @@ def qwen3_5_gated_delta_net_forward(
+ 
+     module = import_module(self.__class__.__module__)
+     hidden_states = module.apply_mask_to_padding_states(hidden_states, attention_mask)
++    # transformers >= 5.16 never sets causal_conv1d_fn to None: without the causal-conv1d package its torch fallback
++    # cannot keep packed sequences apart (5.16 drops seq_idx, 5.22 raises on it), so packed rows take FLA's kernel below
++    causal_conv1d_fn = None
++    if is_causal_conv1d_available():
++        causal_conv1d_fn = self.causal_conv1d_fn if hasattr(self, "causal_conv1d_fn") else module.causal_conv1d_fn
++    causal_conv1d_update = (
++        self.causal_conv1d_update if hasattr(self, "causal_conv1d_update") else module.causal_conv1d_update
++    )
++    chunk_gated_delta_rule = (
++        self.chunk_gated_delta_rule if hasattr(self, "chunk_gated_delta_rule") else module.torch_chunk_gated_delta_rule
++    )
++    recurrent_gated_delta_rule = (
++        self.recurrent_gated_delta_rule
++        if hasattr(self, "recurrent_gated_delta_rule")
++        else module.torch_recurrent_gated_delta_rule
++    )
+ 
+     batch_size, seq_len, _ = hidden_states.shape
+     cp_context = None
+@@ -239,7 +283,7 @@ def qwen3_5_gated_delta_net_forward(
+     a = self.in_proj_a(hidden_states)
+ 
+     if use_precomputed_states:
+-        mixed_qkv = self.causal_conv1d_update(
++        mixed_qkv = causal_conv1d_update(
+             mixed_qkv,
+             conv_state,
+             self.conv1d.weight.squeeze(1),
+@@ -250,7 +294,7 @@ def qwen3_5_gated_delta_net_forward(
+         if cache_params is not None:
+             conv_state = F.pad(mixed_qkv, (self.conv_kernel_size - mixed_qkv.shape[-1], 0))
+             cache_params.conv_states[self.layer_idx] = conv_state
+-        if self.causal_conv1d_fn is not None:
++        if causal_conv1d_fn is not None:
+             conv_prefix_len = 0
+             conv_input = mixed_qkv
+             if cp_context is not None:
+@@ -262,10 +306,10 @@ def qwen3_5_gated_delta_net_forward(
+                 if model_cu_seqlens is not None
+                 else None
+             )
+-            conv_output = self.causal_conv1d_fn(
+-                x=conv_input,
+-                weight=self.conv1d.weight.squeeze(1),
+-                bias=self.conv1d.bias,
++            conv_output = causal_conv1d_fn(
++                conv_input,
++                self.conv1d.weight.squeeze(1),
++                self.conv1d.bias,
+                 activation=self.activation,
+                 seq_idx=seq_idx,
+             )
+@@ -278,11 +322,11 @@ def qwen3_5_gated_delta_net_forward(
+                 if model_cu_seqlens_cpu is not None:
+                     model_cu_seqlens_cpu = model_cu_seqlens_cpu + conv_prefix_len
+                     model_cu_seqlens_cpu[0] = 0
+-                mixed_qkv = _packed_causal_conv1d_fallback(self, mixed_qkv, model_cu_seqlens, model_cu_seqlens_cpu)[
++                mixed_qkv = _packed_causal_conv1d(self, mixed_qkv, model_cu_seqlens, model_cu_seqlens_cpu)[
+                     ..., conv_prefix_len:
+                 ]
+             else:
+-                mixed_qkv = _packed_causal_conv1d_fallback(self, mixed_qkv, model_cu_seqlens, model_cu_seqlens_cpu)
++                mixed_qkv = _packed_causal_conv1d(self, mixed_qkv, model_cu_seqlens, model_cu_seqlens_cpu)
+         else:
+             mixed_qkv = F.silu(self.conv1d(mixed_qkv)[:, :, :seq_len])
+ 
+@@ -309,10 +353,18 @@ def qwen3_5_gated_delta_net_forward(
+ 
+     if not use_precomputed_states:
+         core_attn_out, last_recurrent_state = _packed_chunk_gated_delta_rule(
+-            self, query, key, value, g, beta, model_cu_seqlens, model_cu_seqlens_cpu, cp_context
++            chunk_gated_delta_rule,
++            query,
++            key,
++            value,
++            g,
++            beta,
++            model_cu_seqlens,
++            model_cu_seqlens_cpu,
++            cp_context,
+         )
+     else:
+-        core_attn_out, last_recurrent_state = self.recurrent_gated_delta_rule(
++        core_attn_out, last_recurrent_state = recurrent_gated_delta_rule(
+             query,
+             key,
+             value,
+@@ -350,7 +402,11 @@ def qwen3_5_decoder_layer_forward(
+ 
+     hidden_states = self.input_layernorm(hidden_states)
+ 
+-    if self.layer_type == "linear_attention":
++    block_type = getattr(self, "block_type", None)
++    if block_type is None:
++        block_type = self.layer_type
++
++    if block_type == "linear_attention":
+         hidden_states = self.linear_attn(
+             hidden_states=hidden_states,
+             cache_params=past_key_values,
+@@ -358,7 +414,7 @@ def qwen3_5_decoder_layer_forward(
+             cu_seqlens=cu_seqlens,
+             cu_seqlens_cpu=cu_seqlens_cpu,
+         )
+-    elif self.layer_type == "full_attention":
++    elif block_type == "full_attention":
+         hidden_states, _ = self.self_attn(
+             hidden_states=hidden_states,
+             attention_mask=attention_mask,
+@@ -445,6 +501,53 @@ def fast_pos_embed_interpolate(self, grid_thw):
+     return patch_pos_embeds
+ 
+ 
++class _GatherVisionFeatures(torch.autograd.Function):
++    """All-gather of the SP ranks' image features (ragged sizes); the backward sums the ranks' gradients in fp32."""
++
++    @staticmethod
++    def forward(ctx, local: torch.Tensor, sizes: tuple[int, ...], group: dist.ProcessGroup):
++        ctx.group, ctx.rank, ctx.sizes, ctx.dtype = group, dist.get_rank(group), sizes, local.dtype
++        padded = F.pad(local, (0, 0, 0, max(sizes) - local.shape[0]))
++        gathered = [torch.empty_like(padded) for _ in sizes]
++        dist.all_gather(gathered, padded.contiguous(), group=group)
++        return torch.cat([part[:size] for part, size in zip(gathered, sizes, strict=True)], dim=0)
++
++    @staticmethod
++    def backward(ctx, grad_output: torch.Tensor):
++        # every rank's text model contributes a gradient to every image; FSDP averages the parameter gradients later
++        gradient = grad_output.to(dtype=torch.float32, memory_format=torch.contiguous_format, copy=True)
++        dist.all_reduce(gradient, group=ctx.group)
++        start = sum(ctx.sizes[: ctx.rank])
++        return gradient.narrow(0, start, ctx.sizes[ctx.rank]).to(dtype=ctx.dtype, copy=True), None, None
++
++
++def patch_vision_model_for_ulysses_sharding(model_class: type):
++    """Each Ulysses SP rank encodes a share of whole images and the features are all-gathered."""
++    original_forward = model_class.forward
++
++    def forward(self, hidden_states: torch.Tensor, grid_thw: torch.Tensor, **kwargs):
++        group = get_ulysses_sequence_parallel_group()
++        world = dist.get_world_size(group) if group is not None else 1
++        offsets = [0]
++        for temporal, height, width in grid_thw.tolist():
++            offsets.append(offsets[-1] + temporal * height * width)
++        # whole images only: their attention and position interpolation stay independent; fewer images than ranks,
++        # extra arguments (precomputed metadata) or an unexpected token count take the stock path
++        if world == 1 or grid_thw.shape[0] < world or kwargs or hidden_states.shape[0] != offsets[-1]:
++            return original_forward(self, hidden_states, grid_thw=grid_thw, **kwargs)
++
++        boundaries = [grid_thw.shape[0] * rank // world for rank in range(world + 1)]
++        sizes = tuple(offsets[end] - offsets[start] for start, end in zip(boundaries[:-1], boundaries[1:], strict=True))
++        first, last = boundaries[dist.get_rank(group)], boundaries[dist.get_rank(group) + 1]
++        output = original_forward(self, hidden_states[offsets[first] : offsets[last]], grid_thw=grid_thw[first:last])
++        output.last_hidden_state = _GatherVisionFeatures.apply(output.last_hidden_state, sizes, group)
++        pooled_sizes = tuple(size // self.spatial_merge_unit for size in sizes)
++        output.pooler_output = _GatherVisionFeatures.apply(output.pooler_output, pooled_sizes, group)
++        return output
++
++    model_class.forward = forward
++
++
+ def _get_input_embeds(
+     model: "Qwen3_5CausalLMOutputWithPast",
+     input_ids: torch.LongTensor,
+diff --git a/verl/workers/engine/fsdp/transformer_impl.py b/verl/workers/engine/fsdp/transformer_impl.py
+index 0429382..a970643 100644
+--- a/verl/workers/engine/fsdp/transformer_impl.py
++++ b/verl/workers/engine/fsdp/transformer_impl.py
+@@ -252,6 +252,8 @@ class FSDPEngine(BaseEngine):
+         self.use_ulysses_sp = self.ulysses_sequence_parallel_size > 1
+ 
+     def _build_module(self):
++        from accelerate import init_empty_weights
++
+         from verl.utils.model import get_hf_auto_model_class
+         from verl.utils.torch_dtypes import PrecisionType
+ 
+@@ -273,12 +275,22 @@ class FSDPEngine(BaseEngine):
+             if self.model_config.model_type == "language_model":
+                 auto_class = get_hf_auto_model_class(hf_config=self.model_config.hf_config)
+ 
+-                module = auto_class.from_pretrained(
+-                    pretrained_model_name_or_path=self.model_config.local_path,
+-                    torch_dtype=torch_dtype,
+-                    config=self.model_config.hf_config,
+-                    trust_remote_code=self.model_config.trust_remote_code,
+-                )
++                if init_context is init_empty_weights:
++                    # this rank's weights and buffers come from the source rank's broadcast after sharding;
++                    # from_pretrained would read and convert the whole checkpoint here too (transformers 5 loads it
++                    # on every rank)
++                    module = auto_class.from_config(
++                        self.model_config.hf_config,
++                        torch_dtype=torch_dtype,
++                        trust_remote_code=self.model_config.trust_remote_code,
++                    )
++                else:
++                    module = auto_class.from_pretrained(
++                        pretrained_model_name_or_path=self.model_config.local_path,
++                        torch_dtype=torch_dtype,
++                        config=self.model_config.hf_config,
++                        trust_remote_code=self.model_config.trust_remote_code,
++                    )
+ 
+                 # Strip sub-modules listed in _verl_strip_modules (e.g.
+                 # talker / code2wav for Qwen3-Omni Thinker-only training).
+diff --git a/verl/utils/activation_offload.py b/verl/utils/activation_offload.py
+index 2358b8c..5c0c78e 100644
+--- a/verl/utils/activation_offload.py
++++ b/verl/utils/activation_offload.py
+@@ -497,6 +497,83 @@ class ActivationHandler:
+         module.forward = wrapped_method.__get__(module, type(module))
+ 
+ 
++class OffloadedTensor:
++    """A saved tensor's pinned host copy, the event of its copy out and, once fetched, its copy back on the device."""
++
++    def __init__(self, host: torch.Tensor, device: torch.device, copied_out: torch.cuda.Event):
++        self.host = host
++        self.device = device
++        self.copied_out = copied_out
++        self.gpu = None
++        self.copied_in = None
++
++
++class CheckpointInputOffload:
++    """The inputs each checkpointed layer keeps for its recompute, held in pinned host memory until its backward."""
++
++    # with gradient checkpointing these inputs are all that outlives a layer's forward; the copies run on their own
++    # streams, and the backward fetches each one while the layer after it still computes
++    MIN_BYTES = 1 << 20  # smaller tensors stay on the device: their copies would cost more than they free
++
++    def __init__(self):
++        self.copy_out = get_torch_device().Stream()
++        self.copy_in = get_torch_device().Stream()
++        self.pending = []  # offloaded, not yet unpacked, in the order the forward saved them
++
++    def install(self, model) -> None:
++        """Wrap the checkpoint function of every layer that checkpoints."""
++        for layer in model.modules():
++            if getattr(layer, "gradient_checkpointing", False) and hasattr(layer, "_gradient_checkpointing_func"):
++                checkpoint = layer._gradient_checkpointing_func
++                layer._gradient_checkpointing_func = functools.partial(self.checkpoint, checkpoint)
++
++    def checkpoint(self, checkpoint, function, *args, **kwargs):
++        # the checkpoint saves its inputs under these hooks, then pushes its own for what the layer saves inside
++        with torch.autograd.graph.saved_tensors_hooks(self.pack, self.unpack):
++            return checkpoint(function, *args, **kwargs)
++
++    def pack(self, tensor: torch.Tensor):
++        if not tensor.is_cuda or not tensor.is_contiguous() or tensor.numel() * tensor.element_size() < self.MIN_BYTES:
++            return tensor
++        host = torch.empty(tensor.shape, dtype=tensor.dtype, pin_memory=True)
++        self.copy_out.wait_stream(get_torch_device().current_stream())
++        with get_torch_device().stream(self.copy_out):
++            host.copy_(tensor, non_blocking=True)
++            copied_out = get_torch_device().Event()
++            copied_out.record()
++        tensor.record_stream(self.copy_out)  # its memory is reused only after the copy out
++        offloaded = OffloadedTensor(host, tensor.device, copied_out)
++        self.pending.append(offloaded)
++        return offloaded
++
++    def unpack(self, saved):
++        if isinstance(saved, torch.Tensor):
++            return saved
++        self.fetch(saved)
++        index = next(i for i in range(len(self.pending) - 1, -1, -1) if self.pending[i] is saved)
++        del self.pending[index]
++        # the backward recomputes the layers in reverse: the one saved before this is needed next
++        if index > 0:
++            self.fetch(self.pending[index - 1])
++
++        current = get_torch_device().current_stream()
++        current.wait_event(saved.copied_in)
++        gpu, saved.gpu = saved.gpu, None
++        gpu.record_stream(current)
++        return gpu
++
++    def fetch(self, saved: OffloadedTensor) -> None:
++        """Start the copy back to the device on the copy-in stream, once."""
++        if saved.gpu is not None:
++            return
++        with get_torch_device().stream(self.copy_in):
++            self.copy_in.wait_event(saved.copied_out)
++            saved.gpu = torch.empty(saved.host.shape, dtype=saved.host.dtype, device=saved.device)
++            saved.gpu.copy_(saved.host, non_blocking=True)
++            saved.copied_in = get_torch_device().Event()
++            saved.copied_in.record()
++
++
+ def enable_activation_offloading(model, strategy, enable_ckpt=False):
+     """
+     Enable activation offloading for the model. It groups activations by TransformerLayer and offloads activation
+@@ -519,6 +596,11 @@ def enable_activation_offloading(model, strategy, enable_ckpt=False):
+     """
+ 
+     assert strategy == "fsdp" or strategy == "fsdp2", "activation offloading only supports fsdp strategy"
++    if strategy == "fsdp2" and enable_ckpt:
++        # the per-layer groups below read each FSDP unit's parameters as plain tensors in its pre-forward, which a unit
++        # nesting others (an fp32 vision tower around its blocks) holds as sharded DTensors without storage there
++        CheckpointInputOffload().install(model)
++        return
+     layers = []
+ 
+     def get_layers(module):
+diff --git a/setup.py b/setup.py
+--- a/setup.py
++++ b/setup.py
+@@ -38,9 +38,8 @@
+     "ray[default]>=2.41.0",
+     "torchdata",
+     "tensordict>=0.8.0,<=0.10.0,!=0.9.0",
+-    # 5.6.0 ships a broken flash-attention path (crashes on s_aux=None for
+-    # sink-less models); fixed in 5.6.1. See huggingface/transformers#45588.
+-    "transformers>=5.5.3,!=5.6.0,<5.13",
++    # The StarRUA packed Qwen3.5 adapter uses this Transformers ABI.
++    "transformers==5.22.2",
+     "wandb",
+     "packaging>=20.0",
+     "tensorboard",

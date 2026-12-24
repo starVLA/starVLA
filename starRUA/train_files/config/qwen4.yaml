@@ -1,0 +1,22 @@
+backend: qwen4_fsdp2
+model:
+  path: ${oc.env:MODEL_PATH}
+data:
+  index: ${oc.env:DATA_INDEX}
+  seed: 42
+  max_length: 164096
+optim:
+  lr: 1.0e-5
+  betas: [0.9, 0.999]
+  weight_decay: 0.01
+  eps: 1.0e-8
+  clip_norm: 1.0
+  warmup_ratio: 0.03
+trainer:
+  output_dir: ${oc.env:RUN_DIR}
+  global_batch: 8
+  seed: 1
+  stage_epochs: [1, 2]
+  activation_offload_threshold: 32768
+  save_every: 100
+  validate_longest: false

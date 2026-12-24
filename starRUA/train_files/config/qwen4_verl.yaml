@@ -1,0 +1,61 @@
+backend: verl
+
+defaults:
+  - sft_trainer_engine
+  - _self_
+
+hydra:
+  searchpath: [pkg://verl.trainer.config]
+
+model:
+  path: ${oc.env:MODEL_PATH}
+  trust_remote_code: true
+  external_lib: starRUA.train_files.qwen4.verl_model
+  use_remove_padding: false
+  use_fused_kernels: true
+  fused_kernel_options:
+    impl_backend: null
+  enable_gradient_checkpointing: true
+  enable_activation_offload: false
+  override_config:
+    attn_implementation: sdpa
+
+engine:
+  strategy: fsdp2
+  fsdp_size: 8
+  ulysses_sequence_parallel_size: 1
+  offload_policy: true
+  use_torch_compile: false
+  mixed_precision:
+    param_dtype: bf16
+    reduce_dtype: bf16
+    buffer_dtype: fp32
+
+data:
+  format: cached
+  train_files: ${oc.env:DATA_INDEX}
+  val_files: null
+  custom_cls: {path: 'pkg://starVLA.dataloader.agentic_dataset.cached_rollout', name: VerlRolloutDataset}
+  train_batch_size: 8
+  micro_batch_size_per_gpu: 1
+  num_workers: 0
+  pad_mode: no_padding
+  max_length: 164096
+  max_token_len_per_gpu: 164096
+  use_dynamic_bsz: false
+
+optim:
+  lr: 1.0e-5
+  lr_warmup_steps_ratio: 0.03
+  lr_scheduler_type: cosine
+  override_optimizer_config: {fused: true}
+
+trainer:
+  project_name: starrua-sft
+  experiment_name: qwen4-verl-sft
+  total_epochs: 3
+  n_gpus_per_node: ${engine.fsdp_size}
+  save_freq: after_each_epoch
+  max_ckpt_to_keep: 1
+  default_local_dir: ${oc.env:RUN_DIR}
+  logger: [console]
