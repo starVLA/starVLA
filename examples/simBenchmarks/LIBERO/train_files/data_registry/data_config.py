@@ -1,5 +1,7 @@
 """LIBERO benchmark — data config, embodiment tags, and mixtures."""
 
+from typing import ClassVar
+
 from starVLA.dataloader.gr00t_lerobot.datasets import ModalityConfig
 from starVLA.dataloader.gr00t_lerobot.transform.base import ComposedModalityTransform
 from starVLA.dataloader.gr00t_lerobot.transform.state_action import StateActionToTensor, StateActionTransform
@@ -96,9 +98,25 @@ class OpenPILibero4in1DataConfig(Libero4in1DataConfig):
         ])
 
 
+class OpenPIPI0Libero4in1DataConfig(Libero4in1DataConfig):
+    """OpenPI PI0 on LIBERO: z-score statistics (PI05 uses quantiles) and 50-step action chunks."""
+
+    action_indices: ClassVar[list[int]] = list(range(50))  # equals framework.action_horizon in the PI0 YAML
+
+    def transform(self):
+        keys = self.state_keys + self.action_keys
+        return ComposedModalityTransform(
+            transforms=[
+                StateActionToTensor(apply_to=keys),
+                StateActionTransform(apply_to=keys, normalization_modes={key: "mean_std" for key in keys}),
+            ]
+        )
+
+
 ROBOT_TYPE_CONFIG_MAP = {
     "libero_franka": Libero4in1DataConfig(),
     "openpi_libero_franka": OpenPILibero4in1DataConfig(),
+    "openpi_pi0_libero_franka": OpenPIPI0Libero4in1DataConfig(),
 }
 
 
@@ -127,6 +145,12 @@ DATASET_NAMED_MIXTURES = {
         ("libero_goal_no_noops_1.0.0_lerobot", 1.0, "openpi_libero_franka"),
         ("libero_spatial_no_noops_1.0.0_lerobot", 1.0, "openpi_libero_franka"),
         ("libero_10_no_noops_1.0.0_lerobot", 1.0, "openpi_libero_franka"),
+    ],
+    "openpi_pi0_libero_all": [
+        ("libero_object_no_noops_1.0.0_lerobot", 1.0, "openpi_pi0_libero_franka"),
+        ("libero_goal_no_noops_1.0.0_lerobot", 1.0, "openpi_pi0_libero_franka"),
+        ("libero_spatial_no_noops_1.0.0_lerobot", 1.0, "openpi_pi0_libero_franka"),
+        ("libero_10_no_noops_1.0.0_lerobot", 1.0, "openpi_pi0_libero_franka"),
     ],
     "libero_goal": [
         ("libero_goal_no_noops_1.0.0_lerobot", 1.0, "libero_franka"),
