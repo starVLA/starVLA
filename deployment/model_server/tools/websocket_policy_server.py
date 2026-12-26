@@ -86,7 +86,7 @@ class WebsocketPolicyServer:
                 raise
 
     # route logic: recognize request from client
-    def _route_message(self, msg: dict) -> dict:
+    def _route_message(self, msg: object) -> dict:
         """
         Route rules (fault-tolerant):
         - Supports messages of form:
@@ -94,6 +94,15 @@ class WebsocketPolicyServer:
           or a flat dict (will be treated as payload).
         - Does NOT raise inside this function: all exceptions are caught and encoded in response.
         """
+        if not isinstance(msg, dict):
+            return {
+                "status": "error",
+                "ok": False,
+                "type": "unknown",
+                "request_id": "default",
+                "error": {"message": "Message must be a dict"},
+            }
+
         req_id = msg.get("request_id", "default")
         mtype = msg.get("type", "infer")  # default = infer
         payload = msg.get("payload", msg)  # when no explicit payload, treat top-level as payload
