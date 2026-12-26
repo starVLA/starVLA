@@ -43,6 +43,8 @@ def _latest_frame(value: Any, dim: int, key: str) -> np.ndarray:
     """Pull the most recent (dim,) vector from a state entry of shape
     (1, n_hist, dim) / (n_hist, dim) / (dim,)."""
     arr = np.asarray(value, dtype=np.float32)
+    if arr.ndim == 3 and arr.shape[0] != 1:
+        raise ValueError(f"state key {key!r}: expected batch size 1, got shape {arr.shape}")
     if arr.shape[-1] != dim:
         raise ValueError(
             f"state key {key!r}: expected last dim {dim} (from the checkpoint's "
@@ -56,6 +58,8 @@ def _latest_image(video_value: Any) -> np.ndarray:
     (1, n_frames, H, W, 3) / (n_frames, H, W, 3) / (H, W, 3)."""
     arr = np.asarray(video_value)
     if arr.ndim == 5:
+        if arr.shape[0] != 1:
+            raise ValueError(f"video entry: expected batch size 1, got shape {arr.shape}")
         arr = arr[0]
     if arr.ndim == 4:
         arr = arr[-1]
@@ -193,9 +197,7 @@ class Gr00tCompatPolicy:
         for full_key in self._action_keys:
             subkey = full_key.split(".", 1)[-1]
             dim = self._action_key_dims.get(full_key, 1)
-            out[subkey] = np.ascontiguousarray(
-                actions[:, :, cursor : cursor + dim], dtype=np.float32
-            )
+            out[subkey] = np.ascontiguousarray(actions[:, :, cursor : cursor + dim], dtype=np.float32)
             cursor += dim
         if cursor != actions.shape[-1]:
             raise ValueError(
