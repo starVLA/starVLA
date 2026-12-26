@@ -6,8 +6,21 @@ Use separate model and simulation environments as described in the
 [OpenLambda integration guide](../../modelExtensions/OpenLambda/README.md).
 
 Install SIMPLE's assets/runtime following openlambda's
-[`docs/simple_evaluation.md`](https://github.com/LambdaHumanoid/openlambda/blob/7f7646937bd27245d56b9bc9be6b6cac6653ba1e/docs/simple_evaluation.md).
-From the starVLA repository root:
+[`docs/simple_evaluation.md`](https://github.com/LambdaHumanoid/openlambda/blob/fc4afcf83a88c78ccb9ec96a010e63a1ccdeeeeb/docs/simple_evaluation.md).
+The `lambda0-simple-eval:v1` image already includes the six-task scene assets,
+robot models and evaluation datasets under `/workspace/SIMPLE/data`. A custom
+data mount is optional.
+
+Both launchers execute scripts from `OPENLAMBDA_ROOT`; upgrading the installed
+Python package alone does not update these simulator adapters. Use the same
+revision as the optional model requirements. From the starVLA repository root:
+
+```bash
+git clone https://github.com/LambdaHumanoid/openlambda.git /absolute/path/openlambda
+git -C /absolute/path/openlambda checkout fc4afcf83a88c78ccb9ec96a010e63a1ccdeeeeb
+```
+
+If you already have a checkout, fetch and check out this revision there instead.
 
 ```bash
 export OPENLAMBDA_ROOT=/absolute/path/openlambda
@@ -35,7 +48,15 @@ bash examples/simBenchmarks/SIMPLE/eval_files/evaluate_lambda0.sh \
 
 Use the checkpoint and stats for the selected task from the upstream guide.
 Keep RTC disabled; the upstream evaluator controls action execution and simulator
-settings. For Docker, follow the upstream runtime and mount instructions.
+settings. AMO tasks (`bend_pick`, `tabletop_grasp`) execute 50 frames per chunk;
+decoupled WBC tasks execute 20 of the 50 predicted frames. `--action-horizon`
+explicitly overrides this task default. Keep the default for upstream comparisons.
+
+The pinned adapters use deterministic episode session IDs (also used to derive
+inference seeds) and float32 WBC target poses. Older adapters can produce different
+rollouts even with the same checkpoint and base seed. For Docker, mount this
+updated OpenLambda checkout and follow the upstream runtime instructions; the
+`--data-root` path refers to the dataset inside the container.
 
 For native starVLA training, prepare the upstream SIMPLE data bundle, then:
 

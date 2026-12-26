@@ -1,2 +1,2 @@
 # Install in a fresh Python 3.11/3.12 environment, not over starVLA requirements.txt.
-lambda0-vla[serve] @ git+https://github.com/LambdaHumanoid/openlambda.git@7f7646937bd27245d56b9bc9be6b6cac6653ba1e
+lambda0-vla[serve] @ git+https://github.com/LambdaHumanoid/openlambda.git@fc4afcf83a88c78ccb9ec96a010e63a1ccdeeeeb
