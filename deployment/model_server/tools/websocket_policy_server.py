@@ -33,7 +33,7 @@ class WebsocketPolicyServer:
         self._port = port
         self._metadata = metadata or {}
         self._idle_timeout = idle_timeout
-        self._last_active = time.time()
+        self._last_active = time.monotonic()
         logging.getLogger("websockets.server").setLevel(logging.INFO)
 
     def serve_forever(self) -> None:
@@ -56,7 +56,7 @@ class WebsocketPolicyServer:
         """Monitor idle time and shut down the server on timeout."""
         while True:
             await asyncio.sleep(5)
-            if time.time() - self._last_active > self._idle_timeout:
+            if time.monotonic() - self._last_active > self._idle_timeout:
                 logging.info(f"Idle timeout ({self._idle_timeout}s) reached, shutting down server.")
                 server.close()
                 await server.wait_closed()
@@ -71,8 +71,9 @@ class WebsocketPolicyServer:
         while True:
             try:
                 msg = msgpack_numpy.unpackb(await websocket.recv())
-                self._last_active = time.time()  # Refresh active time on each received message
                 ret = self._route_message(msg)  # route message
+                # Synchronous inference can take longer than the idle timeout.
+                self._last_active = time.monotonic()
                 await websocket.send(packer.pack(ret))
             except websockets.ConnectionClosed:
                 logging.info(f"Connection from {websocket.remote_address} closed")
