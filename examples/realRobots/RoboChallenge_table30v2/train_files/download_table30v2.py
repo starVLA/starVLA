@@ -14,10 +14,10 @@ Usage::
 Logs go to ``tmp/logs/download_table30v2.log`` when wrapped by
 ``download_table30v2.sh``.
 """
+
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
 import subprocess
 import sys
@@ -73,13 +73,11 @@ def download_task(task: str, part_files: list[str], raw_root: Path) -> None:
     extract_dir = raw_root  # tar contains <task>/ as top-level prefix
     rc = subprocess.call(["tar", "-xf", str(tar_path), "-C", str(extract_dir)])
     if rc != 0:
-        print(f"[{task}] extraction failed (rc={rc}); leaving tar in place", flush=True)
-        return
+        raise RuntimeError(f"extraction failed (rc={rc}); leaving {tar_path} in place")
 
     # Sanity: extracted dir exists.
     if not (out_task / "meta" / "task_info.json").is_file():
-        print(f"[{task}] WARN: expected {out_task}/meta/task_info.json after extraction", flush=True)
-        return
+        raise RuntimeError(f"expected {out_task}/meta/task_info.json after extraction")
 
     # Cleanup: remove the tar AND any leftover .tar.part-* shards.
     tar_path.unlink(missing_ok=True)
@@ -103,11 +101,17 @@ def main() -> None:
     if args.skip:
         tasks = {t: parts for t, parts in tasks.items() if t not in args.skip}
 
+    failed = []
     for task, parts in sorted(tasks.items()):
         try:
             download_task(task, parts, args.raw_root)
-        except Exception as exc:  # noqa: BLE001 — keep going on per-task failure
+        except Exception as exc:
+            failed.append(task)
             print(f"[{task}] FAILED: {exc!r}", flush=True)
+
+    if failed:
+        print(f"Failed tasks: {', '.join(failed)}", file=sys.stderr)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
