@@ -16,7 +16,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
-
 HERE = Path(__file__).resolve().parent
 PLANS = HERE / "plans"
 DEFAULT_ROOT = Path(os.environ.get("UMI_DATA_ROOT", "./umi_data")).expanduser()
@@ -54,15 +53,9 @@ def selected_plan(plan: dict[str, dict[str, Any]], families: list[str]) -> dict[
         return plan
     wanted = {part.strip().lower() for value in families for part in value.split(",") if part.strip()}
     selected = {
-        name: item
-        for name, item in plan.items()
-        if name.lower() in wanted or family_name(name, item).lower() in wanted
+        name: item for name, item in plan.items() if name.lower() in wanted or family_name(name, item).lower() in wanted
     }
-    missing = wanted - {
-        key.lower()
-        for name, item in selected.items()
-        for key in (name, family_name(name, item))
-    }
+    missing = wanted - {key.lower() for name, item in selected.items() for key in (name, family_name(name, item))}
     if missing:
         raise ValueError(f"unknown families: {', '.join(sorted(missing))}")
     return selected
@@ -124,7 +117,7 @@ def hf_download(name: str, item: dict[str, Any], root: Path, args: argparse.Name
             raise RuntimeError(
                 "neither the huggingface_hub Python package nor the `hf` CLI is installed; "
                 "install tools/requirements-download.txt"
-            )
+            ) from None
         command = [hf_cli, "download", item["repo"], "--repo-type", "dataset", "--local-dir", str(destination)]
         for pattern in item["files"]:
             command.extend(("--include", pattern))
@@ -207,6 +200,7 @@ def direct_download(name: str, item: dict[str, Any], root: Path, args: argparse.
 
 def matches_exist(base: Path, patterns: list[str]) -> tuple[int, list[str]]:
     existing = [str(path.relative_to(base)) for path in base.rglob("*") if path.is_file()] if base.exists() else []
+
     def matches(path: str, pattern: str) -> bool:
         if pattern.endswith("/**"):
             return path.startswith(pattern[:-2])
@@ -281,10 +275,12 @@ def command_download(plan: dict[str, dict[str, Any]], root: Path, args: argparse
                 message = str(exc)
                 gated = any(token in message.lower() for token in ("gated", "restricted", "agreement", "401", "403"))
                 results[name] = {"status": "requires_acceptance" if gated else "failed", "error": message}
-            write_status(root, status)
+            if not args.dry_run:
+                write_status(root, status)
             print(f"[{results[name]['status']}] {name}", flush=True)
-    status["finished_at"] = time.time()
-    write_status(root, status)
+    if not args.dry_run:
+        status["finished_at"] = time.time()
+        write_status(root, status)
     summarize(results)
     return 1 if any(result["status"] in {"failed", "requires_acceptance"} for result in results.values()) else 0
 
