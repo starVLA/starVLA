@@ -33,12 +33,13 @@ logger = logging.getLogger(__name__)
 
 # -- msgpack codec (matches Isaac-GR00T MsgSerializer for ndarrays) -----------
 
+
 def _encode(obj):
     if isinstance(obj, np.ndarray):
         buf = io.BytesIO()
         np.save(buf, obj, allow_pickle=False)
         return {"__ndarray_class__": True, "as_npy": buf.getvalue()}
-    if isinstance(obj, (np.floating, np.integer)):
+    if isinstance(obj, (np.floating, np.integer, np.bool_)):
         return obj.item()
     return obj
 
@@ -114,13 +115,9 @@ class ZmqGr00tPolicyServer:
                 if endpoint not in self._endpoints:
                     raise ValueError(f"Unknown endpoint: {endpoint}")
                 spec = self._endpoints[endpoint]
-                result = (
-                    spec.handler(**request.get("data", {}))
-                    if spec.requires_input
-                    else spec.handler()
-                )
+                result = spec.handler(**request.get("data", {})) if spec.requires_input else spec.handler()
                 self._sock.send(pack(result))
-            except Exception as e:  # noqa: BLE001 — REQ/REP must always reply
+            except Exception as e:
                 logger.error("Error handling request: %s\n%s", e, traceback.format_exc())
                 try:
                     self._sock.send(pack({"error": str(e)}))
