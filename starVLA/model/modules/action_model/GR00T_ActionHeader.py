@@ -461,10 +461,11 @@ class FlowmatchingActionHead(nn.Module):
             action_features = action_features + pos_embs
 
         # state and action embedding along sequence dimension.
+        batch_size_q = actions.shape[0]
         future_tokens = (
-            self.future_tokens.weight.unsqueeze(0).expand(vl_embs.shape[0], -1, -1)
+            self.future_tokens.weight.unsqueeze(0).expand(batch_size_q, -1, -1)
             if self.future_tokens is not None
-            else action_features.new_empty((vl_embs.shape[0], 0, self.input_embedding_dim))
+            else action_features.new_empty((batch_size_q, 0, self.input_embedding_dim))
         )
         sa_embs = (
             torch.cat((state_features, future_tokens, action_features), dim=1)

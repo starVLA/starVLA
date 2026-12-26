@@ -12,11 +12,24 @@ Conventions:
 
 # Standard Library
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import sys
 import time
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+# Opt-in speed preset (disabled by default unless --speed_preset or STARVLA_PRESET is set).
+from starVLA.training.trainer_utils.speed_preset import apply_speed_preset_from_env_or_argv
+
+_ACTIVE_SPEED_PRESET = apply_speed_preset_from_env_or_argv(
+    sys.argv[1:], repo_root=Path(_REPO_ROOT)
+)
 
 # Third-Party Libraries
 import numpy as np
@@ -127,7 +140,13 @@ def setup_optimizer_and_scheduler(model, cfg) -> Tuple[torch.optim.Optimizer, to
     """Set optimizer and scheduler."""
     param_groups = build_param_lr_groups(model=model, cfg=cfg)
     param_groups = _split_deepspeed_moe_param_groups(param_groups)
-    optimizer = torch.optim.AdamW(
+    if os.environ.get("OPT_TRITON_ADAMW", "0") == "1" and torch.cuda.is_available():
+        from starVLA.training.trainer_utils.triton_adamw import TritonFusedAdamW
+
+        opt_cls = TritonFusedAdamW
+    else:
+        opt_cls = torch.optim.AdamW
+    optimizer = opt_cls(
         param_groups,
         lr=cfg.trainer.learning_rate.base,
         betas=tuple(cfg.trainer.optimizer.betas),
@@ -153,6 +172,89 @@ def setup_optimizer_and_scheduler(model, cfg) -> Tuple[torch.optim.Optimizer, to
     return optimizer, lr_scheduler
 
 
+def _compute_grad_norm_gpu(parameters, norm_type: float = 2.0) -> Optional[torch.Tensor]:
+    """Compute global L2 gradient norm asynchronously on GPU via multi-tensor foreach_norm (no CPU sync)."""
+    if float(norm_type) != 2.0:
+        return None
+    grouped: dict[tuple[torch.device, torch.dtype], list[torch.Tensor]] = {}
+    first_device = None
+    for p in parameters:
+        g = p.grad
+        if g is None:
+            continue
+        if g.device.type != "cuda":
+            return None
+        if first_device is None:
+            first_device = g.device
+        key = (g.device, g.dtype)
+        lst = grouped.get(key)
+        if lst is None:
+            grouped[key] = [g]
+        else:
+            lst.append(g)
+    if not grouped:
+        return torch.zeros((), device=first_device or "cuda", dtype=torch.float32)
+    group_norms = []
+    for _, grads in grouped.items():
+        per_tensor_norms = torch._foreach_norm(grads, 2.0)
+        gn = torch.linalg.vector_norm(torch.stack(per_tensor_norms).float(), 2.0)
+        group_norms.append(gn.to(first_device))
+    if len(group_norms) == 1:
+        return group_norms[0]
+    return torch.linalg.vector_norm(torch.stack(group_norms), 2.0)
+
+
+def _fast_clip_grad_norm_(parameters, max_norm: float, norm_type: float = 2.0) -> torch.Tensor:
+    """Lossless multi-tensor gradient clipping that avoids PyTorch's mixed-dtype foreach_mul_ fallback.
+
+    Standard ``torch.nn.utils.clip_grad_norm_`` passes an FP32 0-D ``clip_coef`` tensor into
+    ``torch._foreach_mul_(bf16_grads, clip_coef)``, which falls back to per-tensor kernels on CUDA
+    for mixed BF16/FP32 models. Grouping by (device, dtype) and scaling with a Python float preserves
+    FP32 scalar precision while running full multi-tensor CUDA kernels and skipping the write pass
+    entirely when ``total_norm <= max_norm``.
+    """
+    max_norm = float(max_norm)
+    norm_type = float(norm_type)
+    grouped: dict[tuple[torch.device, torch.dtype], list[torch.Tensor]] = {}
+    first_device = None
+    for p in parameters:
+        g = p.grad
+        if g is None:
+            continue
+        if first_device is None:
+            first_device = g.device
+        key = (g.device, g.dtype)
+        lst = grouped.get(key)
+        if lst is None:
+            grouped[key] = [g]
+        else:
+            lst.append(g)
+
+    if not grouped:
+        return torch.tensor(0.0)
+
+    if norm_type != 2.0 or any(dev.type != "cuda" for dev, _ in grouped):
+        all_params = [p for p in parameters]
+        return torch.nn.utils.clip_grad_norm_(all_params, max_norm, norm_type=norm_type)
+
+    group_norms = []
+    for (dev, _), grads in grouped.items():
+        per_tensor_norms = torch._foreach_norm(grads, 2.0)
+        gn = torch.linalg.vector_norm(torch.stack(per_tensor_norms).float(), 2.0)
+        group_norms.append(gn.to(first_device))
+
+    if len(group_norms) == 1:
+        total_norm = group_norms[0]
+    else:
+        total_norm = torch.linalg.vector_norm(torch.stack(group_norms), 2.0)
+
+    clip_coef_val = max_norm / (float(total_norm.item()) + 1e-6)
+    if clip_coef_val < 1.0:
+        for _, grads in grouped.items():
+            torch._foreach_mul_(grads, clip_coef_val)
+    return total_norm
+
+
 class VLATrainer(TrainerUtils):
     def __init__(self, cfg, model, vla_train_dataloader, optimizer, lr_scheduler, accelerator):
         self.config = cfg
@@ -164,6 +266,15 @@ class VLATrainer(TrainerUtils):
 
         self.completed_steps = 0
         self.total_batch_size = self._calculate_total_batch_size()
+        self._opt_fast_clip_grad = os.environ.get("OPT_FAST_CLIP_GRAD", "0") == "1"
+        self._opt_fused_clip_adamw = os.environ.get("OPT_FUSED_CLIP_ADAMW", "0") == "1"
+        self._opt_triton_adamw = os.environ.get("OPT_TRITON_ADAMW", "0") == "1"
+        self._opt_overlap_zero_grad = os.environ.get("OPT_OVERLAP_ZERO_GRAD", "0") == "1"
+        self._opt_overlap_grad_norm = os.environ.get("OPT_OVERLAP_GRAD_NORM", "0") == "1"
+        self._opt_prefetch_batch = os.environ.get("OPT_PREFETCH_BATCH", "0") == "1"
+        self._grads_already_cleared = False
+        self._prefetch_executor = None
+        self._prefetch_future = None
 
     def prepare_training(self):
         rank = dist.get_rank() if dist.is_initialized() else 0
@@ -204,7 +315,48 @@ class VLATrainer(TrainerUtils):
 
             register_fsdp_forward_method(self.model, "predict_action")
 
+        self._setup_overlap_grad_norm()
         self._init_wandb()
+
+    def _setup_overlap_grad_norm(self):
+        """Overlap non-vision/non-embed L2 grad norm on a side stream while Vision backward runs."""
+        if not (self._opt_overlap_grad_norm and self._opt_triton_adamw):
+            return
+        if self.config.trainer.gradient_clipping is None:
+            return
+        if self.accelerator.gradient_accumulation_steps != 1:
+            return
+        if dist.is_initialized() or getattr(self.accelerator, "scaler", None) is not None:
+            return
+        cand_opt = self.optimizer.optimizer if hasattr(self.optimizer, "optimizer") else self.optimizer
+        if not hasattr(cand_opt, "start_overlap_grad_norm"):
+            return
+        unwrapped = _unwrap_model(self.accelerator, self.model)
+        qwen_iface = getattr(unwrapped, "qwen_vl_interface", None)
+        if qwen_iface is None or not hasattr(qwen_iface, "_on_vis_bwd_launched"):
+            return
+        qwen_m = getattr(getattr(qwen_iface, "model", None), "model", None)
+        visual = getattr(qwen_m, "visual", None)
+        lm = getattr(qwen_m, "language_model", None)
+        lm_layers = getattr(lm, "layers", None) if lm is not None else None
+        if visual is None or lm_layers is None:
+            return
+        # Strictly overlap ONLY language_model.layers params: in the autograd DAG, cg_llm_bwd
+        # is a strict causal predecessor of cg_vis_bwd, so every lm.layers param grad is
+        # 100% finalized before ev_before_vis fires (unlike sibling branches such as action_encoder).
+        ready_ids = {id(p) for p in lm_layers.parameters()}
+        deferred_ids = {
+            id(p)
+            for g in cand_opt.param_groups
+            for p in g["params"]
+            if id(p) not in ready_ids
+        }
+        deferred_frozen = frozenset(deferred_ids)
+
+        def _on_vis_bwd(ev_before_vis):
+            cand_opt.start_overlap_grad_norm(ev_before_vis, deferred_frozen)
+
+        qwen_iface._on_vis_bwd_launched = _on_vis_bwd
 
     def _calculate_total_batch_size(self):
         """Calculate global batch size."""
@@ -366,8 +518,8 @@ class VLATrainer(TrainerUtils):
         """Create data iterators."""
         self.vla_iter = iter(self.vla_train_dataloader)
 
-    def _get_next_batch(self):
-        """Get next batch (automatically handle data loop)."""
+    def _get_next_batch_raw(self):
+        """Get next batch synchronously from dataloader iterator."""
         try:
             batch_vla = next(self.vla_iter)
         except StopIteration:
@@ -380,51 +532,107 @@ class VLATrainer(TrainerUtils):
 
         return batch_vla
 
+    def _fetch_and_stage_next_batch(self):
+        """Fetch next batch and pre-stage pure-CPU image bytes & tokenization off the critical path."""
+        batch_vla = self._get_next_batch_raw()
+        try:
+            unwrapped = _unwrap_model(self.accelerator, self.model)
+            prep_fn = getattr(unwrapped, "prepare_batch_cpu", None)
+            if prep_fn is not None:
+                prep_fn(batch_vla)
+            else:
+                qwen_iface = getattr(unwrapped, "qwen_vl_interface", None)
+                stage_fn = getattr(qwen_iface, "stage_qwenvl_cpu_inputs", None)
+                if stage_fn is not None and batch_vla:
+                    images = [ex["image"] for ex in batch_vla]
+                    instructions = [ex["lang"] for ex in batch_vla]
+                    stage_fn(images, instructions)
+        except Exception:
+            pass
+        return batch_vla
+
+    def _maybe_submit_prefetch(self):
+        if (
+            self._opt_prefetch_batch
+            and self._prefetch_executor is not None
+            and self._prefetch_future is None
+            and (self.completed_steps + 1) < self.config.trainer.max_train_steps
+        ):
+            self._prefetch_future = self._prefetch_executor.submit(self._fetch_and_stage_next_batch)
+
+    def _shutdown_prefetch(self):
+        fut = self._prefetch_future
+        self._prefetch_future = None
+        if fut is not None:
+            try:
+                fut.result()
+            except Exception:
+                pass
+        ex = self._prefetch_executor
+        self._prefetch_executor = None
+        if ex is not None:
+            ex.shutdown(wait=True, cancel_futures=True)
+
+    def _get_next_batch(self):
+        """Get next batch (automatically handle data loop)."""
+        if self._prefetch_future is not None:
+            fut = self._prefetch_future
+            self._prefetch_future = None
+            return fut.result()
+        return self._get_next_batch_raw()
+
     def train(self):
         """Execute training loop."""
         self._log_training_config()
         self._create_data_iterators()
+        if self._opt_prefetch_batch:
+            self._prefetch_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="starvla_prefetch")
         progress_bar = tqdm(
             total=self.config.trainer.max_train_steps,
             initial=self.completed_steps,
             disable=not self.accelerator.is_local_main_process,
         )
 
-        while self.completed_steps < self.config.trainer.max_train_steps:
-            t_start_data = time.perf_counter()
-            batch_vla = self._get_next_batch()
-            t_end_data = time.perf_counter()
+        try:
+            while self.completed_steps < self.config.trainer.max_train_steps:
+                t_start_data = time.perf_counter()
+                batch_vla = self._get_next_batch()
+                t_end_data = time.perf_counter()
 
-            t_start_model = time.perf_counter()
-            step_metrics = self._train_step(batch_vla)
-            t_end_model = time.perf_counter()
+                t_start_model = time.perf_counter()
+                step_metrics = self._train_step(batch_vla)
+                t_end_model = time.perf_counter()
 
-            if self.accelerator.sync_gradients:
-                progress_bar.update(1)
-                self.completed_steps += 1
+                if self.accelerator.sync_gradients:
+                    progress_bar.update(1)
+                    self.completed_steps += 1
 
-            if self.accelerator.is_local_main_process:
-                progress_bar.set_postfix({
-                    "data_times": f"{t_end_data - t_start_data:.3f}",
-                    "model_times": f"{t_end_model - t_start_model:.3f}",
-                })
+                if self.accelerator.is_local_main_process:
+                    progress_bar.set_postfix(
+                        {
+                            "data_times": f"{t_end_data - t_start_data:.3f}",
+                            "model_times": f"{t_end_model - t_start_model:.3f}",
+                        }
+                    )
 
-            if self.completed_steps % self.config.trainer.eval_interval == 0:
-                step_metrics = self.eval_action_model(step_metrics)
+                if self.completed_steps % self.config.trainer.eval_interval == 0:
+                    step_metrics = self.eval_action_model(step_metrics)
 
-            step_metrics["timing/data"] = t_end_data - t_start_data
-            step_metrics["timing/model"] = t_end_model - t_start_model
-            self._log_metrics(step_metrics)
+                step_metrics["timing/data"] = t_end_data - t_start_data
+                step_metrics["timing/model"] = t_end_model - t_start_model
+                self._log_metrics(step_metrics)
 
-            if (
-                self.accelerator.sync_gradients
-                and self.completed_steps > 0
-                and self.completed_steps % self.config.trainer.save_interval == 0
-            ):
-                self._save_checkpoint()
+                if (
+                    self.accelerator.sync_gradients
+                    and self.completed_steps > 0
+                    and self.completed_steps % self.config.trainer.save_interval == 0
+                ):
+                    self._save_checkpoint()
 
-            if self.completed_steps >= self.config.trainer.max_train_steps:
-                break
+                if self.completed_steps >= self.config.trainer.max_train_steps:
+                    break
+        finally:
+            self._shutdown_prefetch()
 
         self._finalize_training()
 
@@ -457,22 +665,95 @@ class VLATrainer(TrainerUtils):
             logger.info(f"  Gradient accumulation steps = {self.accelerator.gradient_accumulation_steps}")
             logger.info(f"  Total batch size = {self.total_batch_size}")
 
+    def _can_use_fused_clip_adamw(self) -> bool:
+        if not self._opt_fused_clip_adamw:
+            return False
+        if str(self.accelerator.distributed_type) not in ("DistributedType.NO", "DistributedType.MULTI_GPU"):
+            return False
+        if getattr(self.accelerator, "scaler", None) is not None:
+            return False
+        real_opt = self.optimizer.optimizer if hasattr(self.optimizer, "optimizer") else self.optimizer
+        if not isinstance(real_opt, torch.optim.AdamW):
+            return False
+        if not real_opt.param_groups or not all(g.get("fused", False) for g in real_opt.param_groups):
+            return False
+        return True
+
     def _train_step(self, batch_vla, batch_vlm=None):
         """Execute single training step."""
         with self.accelerator.accumulate(self.model):
-            self.optimizer.zero_grad()
+            if not (self._opt_overlap_zero_grad and self._grads_already_cleared):
+                self.optimizer.zero_grad()
+            self._grads_already_cleared = False
 
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 output_dict = self.model(batch_vla)
                 action_loss = output_dict["action_loss"]
                 total_loss = action_loss
 
+            # All main-thread RNG for this step has completed; prefetch + CPU-stage next batch
+            # while the GPU executes backward + grad clip + AdamW (~280 ms).
+            self._maybe_submit_prefetch()
+
             self.accelerator.backward(total_loss)
 
+            fused_grad_scale = None
+            triton_inv_scale = None
+            real_opt = None
             if self.config.trainer.gradient_clipping is not None:
-                self.accelerator.clip_grad_norm_(self.model.parameters(), self.config.trainer.gradient_clipping)
+                cand_opt = self.optimizer.optimizer if hasattr(self.optimizer, "optimizer") else self.optimizer
+                if (
+                    self._opt_triton_adamw
+                    and hasattr(cand_opt, "compute_grad_norm_and_inv_scale")
+                    and str(self.accelerator.distributed_type) in ("DistributedType.NO", "DistributedType.MULTI_GPU")
+                    and getattr(self.accelerator, "scaler", None) is None
+                ):
+                    self.accelerator.unscale_gradients()
+                    triton_inv_scale = cand_opt.compute_grad_norm_and_inv_scale(
+                        float(self.config.trainer.gradient_clipping)
+                    )
+                    if triton_inv_scale is not None:
+                        real_opt = cand_opt
+                    else:
+                        _fast_clip_grad_norm_(self.model.parameters(), self.config.trainer.gradient_clipping)
+                elif self._can_use_fused_clip_adamw():
+                    self.accelerator.unscale_gradients()
+                    total_norm = _compute_grad_norm_gpu(self.model.parameters(), norm_type=2.0)
+                    if total_norm is not None:
+                        max_norm = float(self.config.trainer.gradient_clipping)
+                        fused_grad_scale = ((total_norm + 1e-6) / max_norm).clamp(min=1.0).to(dtype=torch.float32)
+                        real_opt = cand_opt
+                    else:
+                        _fast_clip_grad_norm_(self.model.parameters(), self.config.trainer.gradient_clipping)
+                elif (
+                    self._opt_fast_clip_grad
+                    and str(self.accelerator.distributed_type) in ("DistributedType.NO", "DistributedType.MULTI_GPU")
+                ):
+                    self.accelerator.unscale_gradients()
+                    _fast_clip_grad_norm_(self.model.parameters(), self.config.trainer.gradient_clipping)
+                else:
+                    self.accelerator.clip_grad_norm_(self.model.parameters(), self.config.trainer.gradient_clipping)
 
-            self.optimizer.step()
+            if triton_inv_scale is not None and real_opt is not None:
+                real_opt._triton_inv_grad_scale = triton_inv_scale
+                try:
+                    self.optimizer.step()
+                finally:
+                    real_opt._triton_inv_grad_scale = None
+            elif fused_grad_scale is not None and real_opt is not None:
+                real_opt.grad_scale = fused_grad_scale
+                try:
+                    self.optimizer.step()
+                finally:
+                    real_opt.grad_scale = None
+            else:
+                self.optimizer.step()
+
+            # Overlap set_to_none=True gradient release on CPU with async fused AdamW GPU kernels
+            if self._opt_overlap_zero_grad and self.accelerator.sync_gradients:
+                self.optimizer.zero_grad(set_to_none=True)
+                self._grads_already_cleared = True
+
             # Only step the LR scheduler when gradients are actually synced
             # (i.e., not mid-accumulation). Without this guard the scheduler
             # runs gradient_accumulation_steps times faster than intended,
@@ -612,6 +893,14 @@ if __name__ == "__main__":
         type=str,
         default="examples/simBenchmarks/SimplerEnv/train_files/starvla_cotrain_oxe.yaml",
         help="Path to YAML config",
+    )
+    parser.add_argument(
+        "--speed_preset",
+        "--speed-preset",
+        dest="speed_preset",
+        type=str,
+        default=None,
+        help="Optional opt-in speed preset file (e.g. presets/fast.env or presets/fast_lossless_n1.env; 'null' disables STARVLA_PRESET).",
     )
     args, clipargs = parser.parse_known_args()
 
