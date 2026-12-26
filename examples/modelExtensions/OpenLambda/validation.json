@@ -215,5 +215,28 @@
     "No full-size optimizer training run or multi-GPU validation",
     "Remaining four SIMPLE task weights and seven HUMANO suite weights received configuration checks only",
     "Raw observation/video assets and debug/download scripts remain outside this repository"
-  ]
+  ],
+  "simple_protocol_update": {
+    "validation_date": "2026-12-26",
+    "openlambda_revision": "fc4afcf83a88c78ccb9ec96a010e63a1ccdeeeeb",
+    "starvla_base_revision": "564549773f052546af3223bd1bbbdf9f3690ad39",
+    "scope": "CPU integration and SIMPLE adapter protocol regression; no new real-weight parity or benchmark episodes",
+    "starvla_regression": {
+      "passed": 62,
+      "command": "STARVLA_DISABLE_DEEPSPEED=1 NO_ALBUMENTATIONS_UPDATE=1 python -m pytest examples/modelExtensions/OpenLambda/test_lambda0.py tests/test_config_overrides.py tests/test_single_process_dist_safety.py tests/test_model_tools.py -q",
+      "log_sha256": "7db3d8c049a7236b8677b70c5f9f242a27d7108e24339a65b62cf836de10b822"
+    },
+    "upstream_simple_regression": {
+      "passed": 8,
+      "subtests_passed": 5,
+      "command": "python -m pytest tests/test_simple_evaluation.py -q (from the pinned OpenLambda checkout)",
+      "log_sha256": "19ed731a82834d91a0697bd8bade6b6c03a0497042b26314f75980c3ddd2d706"
+    },
+    "additional_protocol_checks": {
+      "passed": 13,
+      "scope": "Mocked simulator boundary: all six task horizons override inherited environment; explicit CLI overrides; AMO session/reset/query cadence independent of PID",
+      "log_sha256": "e9a40502bbab4cd186bd34f41859604522147a6b66ee852c24ddbc945d7e0a5a"
+    },
+    "historical_results": "All other real-checkpoint and physics records retain their original upstream revision and date."
+  }
 }

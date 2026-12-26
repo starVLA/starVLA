@@ -2,7 +2,7 @@
   "schema_version": 1,
   "openlambda": {
     "url": "https://github.com/LambdaHumanoid/openlambda.git",
-    "revision": "7f7646937bd27245d56b9bc9be6b6cac6653ba1e",
+    "revision": "fc4afcf83a88c78ccb9ec96a010e63a1ccdeeeeb",
     "python_package": "lambda0-vla",
     "import_package": "lambda0"
   },

@@ -16,7 +16,7 @@ Success rate (%) ↑, as reported by upstream OpenLambda:
 
 “—” indicates a result not listed in the upstream comparison.
 
-Source: [OpenLambda simulation benchmarks](https://github.com/LambdaHumanoid/openlambda/blob/7f7646937bd27245d56b9bc9be6b6cac6653ba1e/README.md#simulation-benchmarks).
+Source: [OpenLambda simulation benchmarks](https://github.com/LambdaHumanoid/openlambda/blob/fc4afcf83a88c78ccb9ec96a010e63a1ccdeeeeb/README.md#simulation-benchmarks).
 These are upstream results, not benchmark runs of this starVLA integration.
 
 ## Setup
@@ -32,7 +32,9 @@ export LAMBDA0_PYTHON="$PWD/.venv-lambda0/bin/python"
 ```
 
 For inference only, use `requirements-policy.txt`. Install the simulator and its
-assets using the corresponding benchmark guide.
+assets using the corresponding benchmark guide. SIMPLE also requires an
+OpenLambda checkout at the pinned revision for its simulator adapters; see the
+[SIMPLE setup](../../simBenchmarks/SIMPLE/README.md).
 
 ## Released weights
 
@@ -176,7 +178,9 @@ Tests use small upstream models and a deterministic processor fixture without
 downloading weights. They cover both trainer recipes, loss/gradient equivalence,
 checkpoint export, normalization, precision, seed/reset and optional module loading.
 
-Existing real-checkpoint results are recorded in [validation.json](validation.json):
+Existing real-checkpoint results are recorded in [validation.json](validation.json)
+with their original upstream revision. The SIMPLE protocol update has a separate
+regression record; it does not relabel those earlier runs as new measurements:
 
 | Integration check | Result |
 | --- | --- |
