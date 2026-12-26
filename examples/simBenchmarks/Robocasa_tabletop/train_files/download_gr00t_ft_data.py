@@ -58,7 +58,6 @@ def download_with_retry(
                 repo_type=REPO_TYPE,
                 filename=filename,
                 local_dir=LOCAL_DIR,
-                local_dir_use_symlinks=False,
             )
             return True
         except Exception as exc:
